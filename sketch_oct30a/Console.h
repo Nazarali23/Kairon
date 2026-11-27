@@ -10,10 +10,16 @@ void goToSleep() {
   
 #if USE_TFT
   Serial.println("[DERIN UYKU] Ekran uyutuluyor (DISPOFF + SLPIN)...");
+  tftPaused = true;
+  {
+    TftLock lk(1500);
+    if (lk.ok) {
+      tft.fillScreen(C_BLACK);
+      tft.enableDisplay(false);             // ST7789 DISPOFF (0x28)
+      tft.sendCommand((uint8_t)0x10);       // ST7789 SLPIN (0x10) donanim uyku komutu
+    }
+  }
   if (faceHandle) vTaskSuspend(faceHandle);
-  tft.fillScreen(C_BLACK);
-  tft.enableDisplay(false);             // ST7789 DISPOFF (0x28)
-  tft.sendCommand((uint8_t)0x10);       // ST7789 SLPIN (0x10) donanim uyku komutu
   // Deep sleep sirasinda ekranin reset yememesi ve beyaza donmemesi icin CS ve RST pinlerini kitle
   digitalWrite(TFT_CS, HIGH);
   digitalWrite(TFT_RST, HIGH);
@@ -67,19 +73,25 @@ String runConsoleCommand(String s) {
 #if USE_TFT
   if (s == "/reinit" || s == "/ekran" || s == "ekran") {
     reinitTft();
+    lastL.w = -99; lastR.w = -99; lastColor = 0;
     return "TFT ekran yeniden baslatildi.";
   }
   if (s.startsWith("/madctl ")) {
     uint8_t v = (uint8_t)strtol(s.substring(8).c_str(), nullptr, 16);
     setRawMadctl(v);
-    tft.fillScreen(C_BLACK);
-    tft.setTextSize(2);
-    tft.setTextColor(C_YELLOW);
-    tft.setCursor(20, 50);
-    tft.printf("MADCTL: 0x%02X", v);
-    tft.setTextColor(C_WHITE);
-    tft.setCursor(20, 90);
-    tft.print("TEST: ABC 123 Robot");
+    {
+      TftLock lk(1000);
+      if (lk.ok) {
+        tft.fillScreen(C_BLACK);
+        tft.setTextSize(2);
+        tft.setTextColor(C_YELLOW);
+        tft.setCursor(20, 50);
+        tft.printf("MADCTL: 0x%02X", v);
+        tft.setTextColor(C_WHITE);
+        tft.setCursor(20, 90);
+        tft.print("TEST: ABC 123 Robot");
+      }
+    }
     return "MADCTL ayarlandi: 0x" + String(v, HEX);
   }
   if (s == "/mirror") {
@@ -87,11 +99,16 @@ String runConsoleCommand(String s) {
     mirrorMode = (mirrorMode + 1) % 4;
     uint8_t modes[] = {0x20, 0x60, 0xA0, 0xE0};
     setRawMadctl(modes[mirrorMode]);
-    tft.fillScreen(C_BLACK);
-    tft.setTextSize(2);
-    tft.setTextColor(C_GREEN);
-    tft.setCursor(20, 50);
-    tft.printf("MOD %d (0x%02X)", mirrorMode, modes[mirrorMode]);
+    {
+      TftLock lk(1000);
+      if (lk.ok) {
+        tft.fillScreen(C_BLACK);
+        tft.setTextSize(2);
+        tft.setTextColor(C_GREEN);
+        tft.setCursor(20, 50);
+        tft.printf("MOD %d (0x%02X)", mirrorMode, modes[mirrorMode]);
+      }
+    }
     return "Ayna modu degistirildi: " + String(mirrorMode);
   }
 #endif

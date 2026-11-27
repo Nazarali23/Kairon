@@ -38,6 +38,7 @@
 #define DEBUG_LEVEL 0
 #define TFT_INVERT false       // ekran renkleri ters ise (siyah/beyaz yer degistirmis) true<->false degistir
 #define TFT_MIRROR_X 1         // 1: ST7789 yatay ayna duzeltmesi (yazilar ayna gibi ters ise 1 yap)
+#define TFT_SPI_FREQ 16000000  // 16MHz: jumper kablo parazitini ve beyaz ekran bit kaymalarini onler
 #define WIFI_TX_POWER WIFI_POWER_19_5dBm   // varsayilan (en guclu). Dusurmek sinyali zayiflatip zaman asimlarina yol acabilir
 
 // ---- Yapay zeka ----
@@ -139,10 +140,13 @@ inline void updateActiveModesFromInt(int val) {
 }
 int faceStyle = 0;
 String robotOwnerId = "";        // Supabase owner_id (Kullanici UUID)
+volatile bool robotPairedFlag = false; // Core0/Core1 arasi atomik eslestirme bayragi
 String robotPairingPin = "";     // 6 haneli QR / Eslestirme PIN'i
 TaskHandle_t cloudTask = nullptr;
 TaskHandle_t faceHandle = nullptr;
 TaskHandle_t servoHandle = nullptr;
+SemaphoreHandle_t tftMutex = nullptr;  // SPI / ST7789 coklu gorev kilit mekanizmasi
+volatile bool tftPaused = false;       // Uyku sirasinda faceTask'i guvenle duraklatir
 char appSayBuf[320];                   // Flutter'dan gelen "bunu soyle" (core0 yazar, core1 okur)
 volatile bool appSayReady = false;
 

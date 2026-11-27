@@ -19,8 +19,10 @@ SET_LOOP_TASK_STACK_SIZE(32 * 1024);   // MP3 cozucu buyuk yigin ister
 void setup() {
 #if USE_TFT
   // Derin uykudan uyanildiysa kilitlenen pinleri serbest birak
+  gpio_deep_sleep_hold_dis();
   gpio_hold_dis((gpio_num_t)TFT_CS);
   gpio_hold_dis((gpio_num_t)TFT_RST);
+  tftMutex = xSemaphoreCreateMutex();
 #endif
   Serial.begin(115200);
   delay(1000);
@@ -45,16 +47,10 @@ void setup() {
   sqMutex = xSemaphoreCreateMutex();
 
 #if USE_TFT
-  SPI.begin(TFT_CLK, -1, TFT_MOSI, TFT_CS);
-  tft.init(240, 320);
-  tft.invertDisplay(TFT_INVERT);
-  tft.setSPISpeed(20000000); // 20MHz en stabil frekans (beyaz ekran parazitini onler)
-  applyTftRotation(1);
-  tft.fillScreen(0x0000);
+  initTftSafe();
 #endif
 
   setState(IDLE);
-  xTaskCreatePinnedToCore(faceTask, "face", 8192, NULL, 1, &faceHandle, 1);
   
 #if USE_SERVOS
   xTaskCreatePinnedToCore(servoTask, "servo", 4096, NULL, 2, &servoHandle, 1);
@@ -80,36 +76,34 @@ void setup() {
     wifiMgr.startConfigPortal();
     
 #if USE_TFT
-    // Yüz çizim görevini durduruyoruz (yoksa yazıları siler)
-    if (faceHandle != NULL) {
-        vTaskSuspend(faceHandle); 
+    TftLock lk(1000);
+    if (lk.ok) {
+      applyTftRotationUnlocked(1);
+      tft.fillScreen(0x0000); // Arka plan siyah
+      tft.setTextSize(2);
+      
+      tft.setTextColor(0xF800); // Kırmızı
+      tft.setCursor(20, 30);
+      tft.print("WIFI BULUNAMADI!"); 
+      
+      tft.setTextColor(0xFFFF); // Beyaz
+      tft.setCursor(20, 70);
+      tft.print("Telefondan baglan:");
+      
+      tft.setTextColor(0xFFE0); // Sarı
+      tft.setCursor(20, 100);
+      tft.print("Ag: Robot_Kurulum");
+      tft.setCursor(20, 130);
+      tft.print("Sifre: 12345678");
+      
+      tft.setTextColor(0xFFFF); // Beyaz
+      tft.setCursor(20, 170);
+      tft.print("Sonra tarayiciya yaz:");
+      
+      tft.setTextColor(0x07E0); // Yeşil
+      tft.setCursor(20, 200);
+      tft.print("192.168.4.1");
     }
-    
-    applyTftRotation(1);
-    tft.fillScreen(0x0000); // Arka plan siyah
-    tft.setTextSize(2);
-    
-    tft.setTextColor(0xF800); // Kırmızı
-    tft.setCursor(20, 30);
-    tft.print("WIFI BULUNAMADI!"); 
-    
-    tft.setTextColor(0xFFFF); // Beyaz
-    tft.setCursor(20, 70);
-    tft.print("Telefondan baglan:");
-    
-    tft.setTextColor(0xFFE0); // Sarı
-    tft.setCursor(20, 100);
-    tft.print("Ag: Robot_Kurulum");
-    tft.setCursor(20, 130);
-    tft.print("Sifre: 12345678");
-    
-    tft.setTextColor(0xFFFF); // Beyaz
-    tft.setCursor(20, 170);
-    tft.print("Sonra tarayiciya yaz:");
-    
-    tft.setTextColor(0x07E0); // Yeşil
-    tft.setCursor(20, 200);
-    tft.print("192.168.4.1");
 #endif
   }
   // --------------------------------------------------------
@@ -121,15 +115,24 @@ void setup() {
   memInitRAM();
   cloudPullAll();
 
-  if (robotOwnerId.length() == 0) {
+  robotPairedFlag = (robotOwnerId.length() > 0);
+  if (!robotPairedFlag) {
     String pin = robotPairingPin.length() ? robotPairingPin : "849201";
     pairingScreen.show(pin);
     Serial.println("[PAIR] Robot henuz bir hesaba bagli degil. Ekranda QR ve PIN gosteriliyor: " + pin);
   } else {
     // Robot zaten bir hesaba bagli: Ekrandaki eski QR ve yazilari tamamen temizle
     pairingScreen.active = false;
-    tft.fillScreen(C_BLACK);
+    {
+      TftLock lk(1000);
+      if (lk.ok) tft.fillScreen(C_BLACK);
+    }
     lastL.w = -99; lastR.w = -99; lastColor = 0;
+  }
+
+  // Wi-Fi AP kurulum modunda degilse yuz gorevini simdi guvenle baslat
+  if (!wifiMgr.inAP && faceHandle == nullptr) {
+    xTaskCreatePinnedToCore(faceTask, "face", 8192, NULL, 1, &faceHandle, 1);
   }
 
   Serial.printf("[VEKTOR] Gemini anahtari: %s\n", strlen(GEMINI_KEY) >= 10 ? "var" : "yok (kelime aramasi kullanilacak)");
