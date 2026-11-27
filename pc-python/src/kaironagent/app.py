@@ -7,6 +7,7 @@ KaironAgent Ana Uygulama Döngüsü
 """
 
 import sys
+import socket
 import signal
 import asyncio
 import logging
@@ -47,6 +48,7 @@ class KaironAgentApp:
     def __init__(self, config: Optional[AppConfig] = None):
         self.config = config or load_config()
         self.running = False
+        self.is_connected = True
         self.owner_id: Optional[str] = None
         self.gui: Optional[Any] = None
         self.supabase = SupabaseClient(
@@ -106,12 +108,27 @@ class KaironAgentApp:
         while self.running:
             try:
                 ok = await self.supabase.heartbeat(online=True, busy=False)
-                if self.gui:
-                    self.gui.set_online_status(ok)
+                if ok:
+                    if not self.is_connected:
+                        self.is_connected = True
+                        logger.info("[AĞ ✓] İnternet bağlantısı yeniden sağlandı, Supabase aktif.")
+                    if self.gui:
+                        self.gui.set_online_status(True)
+                else:
+                    if self.gui:
+                        self.gui.set_online_status(False)
             except Exception as e:
-                logger.warning(f"Heartbeat hatası: {e}")
-                if self.gui:
-                    self.gui.set_online_status(False)
+                err_str = str(e)
+                if "11001" in err_str or "getaddrinfo" in err_str or "ConnectError" in err_str:
+                    if self.is_connected:
+                        self.is_connected = False
+                        logger.warning("[AĞ] İnternet bağlantısı kesildi veya bilgisayar uykudan uyandı. Yeniden bağlanma bekleniyor...")
+                    if self.gui:
+                        self.gui.set_online_status(False)
+                else:
+                    logger.warning(f"Heartbeat hatası: {e}")
+                    if self.gui:
+                        self.gui.set_online_status(False)
             await asyncio.sleep(self.config.cloud.heartbeat_s)
 
     async def _poll_loop(self):
@@ -121,12 +138,27 @@ class KaironAgentApp:
 
             try:
                 pending_cmds = await self.supabase.fetch_pending(limit=3)
+                if not self.is_connected:
+                    self.is_connected = True
+                    logger.info("[AĞ ✓] İnternet bağlantısı yeniden sağlandı, Supabase aktif.")
+                if self.gui:
+                    self.gui.set_online_status(True)
+
                 if pending_cmds:
                     sleep_interval = self.config.cloud.poll_active_s
                     for cmd in pending_cmds:
                         await self._process_command(cmd)
             except Exception as e:
-                logger.error(f"Komut yoklama hatası: {e}")
+                err_str = str(e)
+                if "11001" in err_str or "getaddrinfo" in err_str or "ConnectError" in err_str:
+                    if self.is_connected:
+                        self.is_connected = False
+                        logger.warning("[AĞ] İnternet bağlantısı kesildi veya bilgisayar uykudan uyandı. Yeniden bağlanma bekleniyor...")
+                    if self.gui:
+                        self.gui.set_online_status(False)
+                    sleep_interval = max(sleep_interval, 15.0)
+                else:
+                    logger.error(f"Komut yoklama hatası: {e}")
 
             await asyncio.sleep(sleep_interval)
 
@@ -379,7 +411,22 @@ class KaironAgentApp:
         # Genel Yedek
         return f"'{clean_text}' görevi için uygun işlem belirlendi.", f"Görev: {clean_text}"
 
+def acquire_single_instance_lock(port: int = 48199) -> Optional[socket.socket]:
+    """Aynı anda birden fazla ajan oturumunun çalışmasını engellemek için yerel soket kilidi alır."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.bind(("127.0.0.1", port))
+        s.listen(1)
+        return s
+    except OSError:
+        return None
+
 def main():
+    lock_socket = acquire_single_instance_lock()
+    if not lock_socket:
+        logger.warning("[!] KaironAgent zaten bu bilgisayarda arka planda çalışıyor. İkinci oturum açılmadı.")
+        return
+
     is_headless = "--headless" in sys.argv
 
     app = KaironAgentApp()

@@ -111,7 +111,11 @@ class SupabaseClient:
                 resp = await client.patch(url, json=payload)
                 return resp.status_code in (200, 204)
         except Exception as e:
-            logger.warning(f"Heartbeat gönderilemedi: {e}")
+            err_str = str(e)
+            if "11001" in err_str or "getaddrinfo" in err_str:
+                logger.debug(f"Ağ bağlantısı bekleniyor (DNS/Wi-Fi): {e}")
+            else:
+                logger.warning(f"Heartbeat gönderilemedi: {e}")
             return False
 
     async def create_pairing_session(self, code: str) -> bool:
