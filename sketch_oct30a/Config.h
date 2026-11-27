@@ -232,6 +232,8 @@ void cloudSyncDays();
 void cloudSyncFollowups();
 void cloudDeleteDay(int id);
 void cloudDeleteFollowup(int id);
+void cloudMarkFollowupAsked(int id, const String& recurring, const String& oldDue);
+void checkDueAlarms();
 void cloudWipeAll();
 void cloudPushState();
 void cloudPullAll();

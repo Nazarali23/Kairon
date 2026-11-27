@@ -175,6 +175,10 @@ void loop() {
     speak(say);
   }
 
+  if (state == IDLE) {
+    checkDueAlarms();
+  }
+
   if (state != IDLE) lastActivity = millis();
 
   if (state == IDLE || state == LISTENING) micTask();

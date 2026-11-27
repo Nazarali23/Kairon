@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/robot_state_model.dart';
 import '../models/reminder_model.dart';
 import '../models/inbox_item_model.dart';
+import '../models/sensor_log_model.dart';
 import '../core/config.dart';
 
 class SupabaseService extends ChangeNotifier {
@@ -19,6 +20,9 @@ class SupabaseService extends ChangeNotifier {
   List<InboxItemModel> _inboxItems = [];
   bool _isInboxLoading = false;
 
+  List<SensorLogModel> _sensorLogs = [];
+  bool _isSensorLogsLoading = false;
+
   RobotStateModel? get robotState => _robotState;
   bool get isPcOnline => _isPcOnline;
   bool get isLoading => _isLoading;
@@ -29,6 +33,9 @@ class SupabaseService extends ChangeNotifier {
 
   List<InboxItemModel> get inboxItems => _inboxItems;
   bool get isInboxLoading => _isInboxLoading;
+
+  List<SensorLogModel> get sensorLogs => _sensorLogs;
+  bool get isSensorLogsLoading => _isSensorLogsLoading;
 
   SupabaseService() {
     init();
@@ -49,6 +56,7 @@ class SupabaseService extends ChangeNotifier {
       await fetchPcState();
       await fetchReminders();
       await fetchInbox();
+      await fetchSensorLogs();
 
       // Periyodik kontrol (10 saniye)
       _pollingTimer?.cancel();
@@ -479,6 +487,97 @@ class SupabaseService extends ChangeNotifier {
       }
       return true;
     } catch (e) {
+      return false;
+    }
+  }
+
+  // ================= IOT TELEMETRİ & SENSÖR LOGLARI =================
+
+  Future<void> fetchSensorLogs() async {
+    if (!AppConfig.isConfigured) return;
+    _isSensorLogsLoading = true;
+    notifyListeners();
+
+    try {
+      final res = await Supabase.instance.client
+          .from('sensor_logs')
+          .select()
+          .order('id', ascending: false)
+          .limit(50);
+
+      _sensorLogs = (res as List).map((row) => SensorLogModel.fromJson(row)).toList();
+    } catch (e) {
+      debugPrint('fetchSensorLogs error: $e');
+    } finally {
+      _isSensorLogsLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Mikroişlemciler IoT sunumu ve test amaçlı gerçekçi 24 saatlik telemetri verisi üretir
+  Future<bool> generateDemoSensorData() async {
+    if (!AppConfig.isConfigured) return false;
+    _isSensorLogsLoading = true;
+    notifyListeners();
+
+    try {
+      final user = Supabase.instance.client.auth.currentUser;
+      final now = DateTime.now();
+      final List<Map<String, dynamic>> demoRows = [];
+
+      // Son 12 saat için her 45 dakikada bir ölçüm simülasyonu
+      final distances = [45.0, 42.0, 38.0, 32.0, 40.0, 29.0, 44.0, 48.0, 31.0, 42.0, 46.0, 39.0];
+      for (int i = 0; i < distances.length; i++) {
+        final dist = distances[i];
+        final time = now.subtract(Duration(minutes: (distances.length - i) * 45));
+        final isPostureWarn = dist < 35.0;
+
+        demoRows.add({
+          'created_at': time.toIso8601String(),
+          'active_mode': isPostureWarn ? 'focus' : 'normal',
+          'pir_motion': true,
+          'distance_cm': dist,
+          'left_cm': dist + 2.0,
+          'right_cm': dist - 1.5,
+          'event_type': isPostureWarn ? 'posture_warn' : 'periodic',
+          'note': isPostureWarn
+              ? 'Kambur oturma ikazı: $dist cm (< 35cm eşik)'
+              : 'Periyodik telemetri ölçümü',
+          if (user != null) 'user_id': user.id,
+        });
+      }
+
+      // Ayrıca 1 adet bekçi modu alarmı ve 1 adet uyku hareketi ekle
+      demoRows.add({
+        'created_at': now.subtract(const Duration(hours: 4)).toIso8601String(),
+        'active_mode': 'guard',
+        'pir_motion': true,
+        'distance_cm': 65.0,
+        'left_cm': 65.0,
+        'right_cm': 65.0,
+        'event_type': 'intrusion',
+        'note': 'Bekçi Modu: Ani hareket algılandı ve caydırıcı ses verildi',
+        if (user != null) 'user_id': user.id,
+      });
+
+      demoRows.add({
+        'created_at': now.subtract(const Duration(hours: 7)).toIso8601String(),
+        'active_mode': 'sleep',
+        'pir_motion': true,
+        'distance_cm': null,
+        'event_type': 'sleep_move',
+        'note': 'Gece uyku dönme hareketi tespit edildi',
+        if (user != null) 'user_id': user.id,
+      });
+
+      await Supabase.instance.client.from('sensor_logs').insert(demoRows);
+      await fetchSensorLogs();
+      return true;
+    } catch (e) {
+      debugPrint('generateDemoSensorData error: $e');
+      _errorMessage = e.toString();
+      _isSensorLogsLoading = false;
+      notifyListeners();
       return false;
     }
   }
