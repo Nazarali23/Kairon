@@ -38,8 +38,8 @@
 #define DEBUG_LEVEL 0
 #define TFT_INVERT false       // ekran renkleri ters ise (siyah/beyaz yer degistirmis) true<->false degistir
 #define TFT_MIRROR_X 1         // 1: ST7789 yatay ayna duzeltmesi (yazilar ayna gibi ters ise 1 yap)
-#define TFT_SPI_FREQ 16000000  // 16MHz: jumper kablo parazitini ve beyaz ekran bit kaymalarini onler
-#define WIFI_TX_POWER WIFI_POWER_19_5dBm   // varsayilan (en guclu). Dusurmek sinyali zayiflatip zaman asimlarina yol acabilir
+#define TFT_SPI_FREQ 12000000  // 12MHz: jumper kablo parazitini ve beyaz ekran bit kaymalarini onler
+#define WIFI_TX_POWER WIFI_POWER_17dBm      // Dengeli TX gucu (19.5dBm tepe akim dusumunu ve ekran kararmasini azaltir)
 
 // ---- Yapay zeka ----
 #define STT_MODEL "whisper-large-v3-turbo"
@@ -87,7 +87,7 @@ const char* SYSTEM_PROMPT_BASE =
 
 // Hicbir hareket bu hizi (derece/sn) gecemez: kablolari ve disli dislerini korur.
 // Ani tepkiler (saskinlik gibi) bu sinira kadar cikabilir, normal hareketler cok altinda kalir.
-#define SERVO_ABS_MAX_SPEED 190.0f
+#define SERVO_ABS_MAX_SPEED 135.0f
 
 // ---- 2x HC-SR04 Ultrasonik Sensor Pinleri ----
 #define SONAR_L_TRIG    42     // sol sensor Trig
