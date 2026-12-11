@@ -149,10 +149,13 @@ class _ConsoleModalState extends State<ConsoleModal> {
             ],
           },
           {
-            'title': '📡 Sensör ve Çevre',
+            'title': '📡 Sensör, RMT ve FreeRTOS Çekirdek Monitörü',
             'commands': [
-              {'cmd': '/sonar', 'desc': 'Mesafe ve kullanıcı algılama durumunu sorgula'},
-              {'cmd': '/sonar test', 'desc': 'Ultrasonik sensör self-test çalıştır'},
+              {'cmd': '/rtos', 'desc': 'Core 0 / Core 1 CPU yükü, SRAM ve 1MHz RMT verileri'},
+              {'cmd': '/sonar', 'desc': 'RMT mesafe, yankı süresi (µs) ve kullanıcı takibi'},
+              {'cmd': '/sonar recal', 'desc': '90° PC / İnsan sensör kalibrasyonunu yeniden başlat'},
+              {'cmd': '/sonar test', 'desc': 'Donanımsal RMT TX/RX self-test çalıştır'},
+              {'cmd': '/pomo start', 'desc': 'Pomodoro çalışma sayacını başlat'},
               {'cmd': '/time', 'desc': 'Robot donanım sistem saatini oku'},
             ],
           },

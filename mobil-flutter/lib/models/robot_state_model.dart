@@ -36,6 +36,12 @@ class RobotStateModel {
   final int? pcCm;
   final String localIp;
   final int lastLiveMs;
+  final int? core0Pct;
+  final int? core1Pct;
+  final bool rmtHw;
+  final int? rmtLeftUs;
+  final int? rmtRightUs;
+  final int? heapIntBytes;
 
   RobotStateModel({
     required this.id,
@@ -73,6 +79,12 @@ class RobotStateModel {
     this.pcCm,
     this.localIp = '',
     this.lastLiveMs = 0,
+    this.core0Pct,
+    this.core1Pct,
+    this.rmtHw = true,
+    this.rmtLeftUs,
+    this.rmtRightUs,
+    this.heapIntBytes,
   });
 
   factory RobotStateModel.fromJson(Map<String, dynamic> json, {RobotStateModel? prev}) {
@@ -194,6 +206,12 @@ class RobotStateModel {
       lastLiveMs: (json['ip'] != null || json['pomo_phase'] != null || json['up_s'] != null)
           ? DateTime.now().millisecondsSinceEpoch
           : (prev?.lastLiveMs ?? 0),
+      core0Pct: (json['core0_pct'] as num?)?.toInt() ?? prev?.core0Pct,
+      core1Pct: (json['core1_pct'] as num?)?.toInt() ?? prev?.core1Pct,
+      rmtHw: (json['rmt_hw'] as bool?) ?? prev?.rmtHw ?? true,
+      rmtLeftUs: (json['rmt_l_us'] as num?)?.toInt() ?? prev?.rmtLeftUs,
+      rmtRightUs: (json['rmt_r_us'] as num?)?.toInt() ?? prev?.rmtRightUs,
+      heapIntBytes: (json['heap_int'] as num?)?.toInt() ?? prev?.heapIntBytes,
     );
   }
 
@@ -283,6 +301,12 @@ class RobotStateModel {
       pcCm: pcCm ?? this.pcCm,
       localIp: localIp ?? this.localIp,
       lastLiveMs: lastLiveMs ?? this.lastLiveMs,
+      core0Pct: core0Pct,
+      core1Pct: core1Pct,
+      rmtHw: rmtHw,
+      rmtLeftUs: rmtLeftUs,
+      rmtRightUs: rmtRightUs,
+      heapIntBytes: heapIntBytes,
     );
   }
 

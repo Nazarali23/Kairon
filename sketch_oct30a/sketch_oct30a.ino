@@ -1,6 +1,7 @@
 #include "Config.h"
 #include "NetGuard.h"
 #include "Sonar.h"
+#include "CoreMonitor.h"
 #include "Servo.h"
 #include "Utils.h"
 #include "Display.h"

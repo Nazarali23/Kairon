@@ -158,6 +158,7 @@ String runConsoleCommand(String s) {
     return "Pomodoro komutu uygulandi: " + a;
   }
 
+  if (s == "/rtos" || s == "/sys" || s == "/cpu") { return buildRtosReportText(); }
   if (s == "/reset") { histClear(); sessionLog = ""; sessionTurns = 0; return "Gecici konusma gecmisi silindi."; }
   if (s == "/models") { listModels(); return "Groq modelleri listelendi (Seri porta bakiniz)."; }
   if (s == "/time") { return "Sistem Saati: " + humanTime(); }

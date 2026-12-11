@@ -64,7 +64,13 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
                 children: [
                   // 1. Özet İstatistik Kartları (Metrikler)
                   _buildSummaryCards(logs, service),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 16),
+
+                  // 1B. ESP32-S3 FreeRTOS Cekirdek ve RMT Donanim Monitoru
+                  if (service.robotState != null) ...[
+                    _buildRtosHardwareCard(service),
+                    const SizedBox(height: 20),
+                  ],
 
                   // 2. Postür ve Mesafe Çizgi Grafiği (LineChart)
                   _buildPostureLineChartCard(logs),
@@ -79,6 +85,95 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
                 ],
               ),
             ),
+    );
+  }
+
+  Widget _buildRtosHardwareCard(SupabaseService service) {
+    final st = service.robotState!;
+    final c0 = st.core0Pct;
+    final c1 = st.core1Pct;
+    final heapKb = st.heapIntBytes != null ? (st.heapIntBytes! ~/ 1024) : null;
+    final lUs = st.rmtLeftUs;
+    final rUs = st.rmtRightUs;
+
+    return Card(
+      color: const Color(0xFF0F1522),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: const Color(0xFF00E5FF).withAlpha(60)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.developer_board, color: Color(0xFF00E5FF), size: 18),
+                    SizedBox(width: 8),
+                    Text(
+                      'FREERTOS ÇEKİRDEK & RMT DONANIM MONİTÖRÜ',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ],
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: (st.rmtHw ? Colors.greenAccent : Colors.amber).withAlpha(30),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    st.rmtHw ? 'RMT 1MHz HW' : 'RMT',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                      color: st.rmtHw ? Colors.greenAccent : Colors.amber,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: _metricTile(
+                    title: 'Core 0 (Bulut/WiFi)',
+                    value: c0 != null ? '%$c0' : '-',
+                    status: 'ESP32 CPU0',
+                    color: const Color(0xFF00E5FF),
+                    icon: Icons.memory,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _metricTile(
+                    title: 'Core 1 (Yüz/Ses/RMT)',
+                    value: c1 != null ? '%$c1' : '-',
+                    status: 'ESP32 CPU1',
+                    color: Colors.purpleAccent,
+                    icon: Icons.speed,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _metricTile(
+                    title: 'Dahili SRAM & RMT',
+                    value: heapKb != null ? '$heapKb KB' : '-',
+                    status: 'L:${lUs ?? 0}µs R:${rUs ?? 0}µs',
+                    color: Colors.greenAccent,
+                    icon: Icons.storage,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -159,6 +254,15 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
+          if (status.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              status,
+              style: TextStyle(fontSize: 9, color: color.withAlpha(200)),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
         ],
       ),
     );
