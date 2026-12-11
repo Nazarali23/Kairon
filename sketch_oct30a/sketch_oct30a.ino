@@ -67,7 +67,7 @@ void setup() {
 
   sonar.begin();
 #if USE_SONAR
-  sonar.setEnabled(true);   // Donanimsal RMT (%0 CPU): uyanikken kullanici izler, uykuda otomatik durur
+  sonar.setEnabled(false);  // 01b1e47 akisi: Normal bosta kapali (gurultusuz mic + serbest kafa), konusma/mod/uyku harici acilmaz
 #endif
 
   Serial.printf("PSRAM: %d, boyut: %u\n", psramFound(), ESP.getPsramSize());
@@ -125,6 +125,8 @@ void setup() {
   memInitRAM();
   cloudPullAll();
   notifyModesChanged();
+  Serial.printf("[DONANIM] Baslangic -> mic=%d, spk=%d, srv=%d, power=%d, modlar=%s\n",
+                (int)micEnabled, (int)speakerEnabled, (int)servoEnabled, (int)powerOn, activeModesStr.c_str());
   if (!wifiMgr.inAP && WiFi.status() == WL_CONNECTED) {
     initLocalApiServer();
   }
@@ -146,8 +148,8 @@ void setup() {
 
   // Wi-Fi AP kurulum modunda degilse yuz gorevini simdi guvenle baslat
   idleEnteredMs = millis();
-  idleActEnd = millis() + 2000;
-  nextIdleHeadMs = millis() + 2500;
+  idleActEnd = millis() + 1800;
+  nextIdleHeadMs = millis() + 1200;
   lastActivity = millis();
   if (!wifiMgr.inAP && faceHandle == nullptr) {
     xTaskCreatePinnedToCore(faceTask, "face", 8192, NULL, 1, &faceHandle, 1);
@@ -177,6 +179,15 @@ void loop() {
   handleSerial();
   wifiMgr.watchdog();                    // baglanti koparsa yeniden baglan
   modesTick();                           // Akilli modlar (Odak/Pomodoro+Postur, Bekci, Care, Sleep)
+
+#if USE_SONAR
+  // 01b1e47 akisi: Konusma sonrasi 10sn gecince sonari kapat (odak/bekci/care kapaliysa)
+  if (sonarConvUntilMs != 0 && millis() > sonarConvUntilMs) {
+    sonar.setEnabled(false);
+    sonarConvUntilMs = 0;
+    Serial.println("[SONAR] konusma penceresi kapandi, sonar kapatildi");
+  }
+#endif
 
 #if USE_PIR
   // Normal uyku (goz kapama veya saat ekrani) durumunda PIR sensoru aktif olur ve hareketle uyandirir;

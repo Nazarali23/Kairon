@@ -209,6 +209,15 @@ String runConsoleCommand(String s) {
   }
 
   if (s == "/rtos" || s == "/sys" || s == "/cpu") { return buildRtosReportText(); }
+  if (s == "/hw") {
+    return "mic=" + String((int)micEnabled) + " spk=" + String((int)speakerEnabled) +
+           " srv=" + String((int)servoEnabled) + " pwr=" + String((int)powerOn) +
+           " mod=" + activeModesStr + " state=" + String(stateName(state)) +
+           " sonar=" + String((int)sonar.enabled()) +
+           " nf=" + String((int)noiseFloor) + " thr=" + String((int)threshold) +
+           " pan=" + String(curPan, 0) + "->" + String(tgtPan, 0) +
+           " tilt=" + String(curTilt, 0) + "->" + String(tgtTilt, 0);
+  }
   if (s == "/reset") { histClear(); sessionLog = ""; sessionTurns = 0; return "Gecici konusma gecmisi silindi."; }
   if (s == "/models") { listModels(); return "Groq modelleri listelendi (Seri porta bakiniz)."; }
   if (s == "/time") { return "Sistem Saati: " + humanTime(); }
