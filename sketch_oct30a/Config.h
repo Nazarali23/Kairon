@@ -16,6 +16,7 @@
 #include "esp_sleep.h"
 #include "esp_heap_caps.h"
 #include "driver/gpio.h"
+#include "driver/rtc_io.h"
 #include "secrets.h"          // WIFI_SSID, WIFI_PASS, GROQ_KEY, GEMINI_KEY, SUPABASE_URL, SUPABASE_KEY
 #include <WebServer.h>
 
@@ -131,6 +132,7 @@ volatile uint32_t gestureSeq = 0;
 volatile int pendingGestureCode = 0;       // Core 1 -> Core 0: 1=next, 2=prev, 3=stop, 4=black, 5=lock
 volatile int pendingGestureDtMs = 0;
 volatile bool activeAlarmOpen = false;     // Aktif (kapatilmamis) hatirlatici/alarm var mi
+volatile bool robotAsleepNow = false;      // Uyku gozleri, saat ekrani veya gece uyku modunda mi
 SemaphoreHandle_t rtEvtMutex = nullptr;
 volatile bool rtNeedAiReply = false;
 String rtGuardPayload = "";
@@ -286,10 +288,10 @@ const int CHUNK = 256;
 const int MAX_SEC = 8;
 const int MAX_SAMPLES = SR * MAX_SEC;
 const int PRE = 10;
-const int SILENCE_CHUNKS = 32;       // azaltildi: 40 cok uzundu (28 chunk = ~448ms sessizlik yeterli)
-const float THRESH_MULT = 3.8f;
-const float THRESH_ADD = 90.0f;
-const int MIN_VOICED_CHUNKS = 16;    // arttirildi: 12 cok dusuktu, gurultu bile kaydediliyordu (20 chunk = ~320ms gercek ses)
+const int SILENCE_CHUNKS = 30;       // 30 chunk (~480ms sessizlik)
+const float THRESH_MULT = 2.8f;      // normal konusmayi kacirmamasi icin dengeli hassasiyet
+const float THRESH_ADD = 65.0f;
+const int MIN_VOICED_CHUNKS = 12;    // en az ~192ms gercek ses parcasi
 
 // ---- Ses cikisi / robot sesi ----
 const int OUT_RATE = 24000;

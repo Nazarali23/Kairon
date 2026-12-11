@@ -30,16 +30,19 @@ void goToSleep() {
 
   if (servoHandle) vTaskSuspend(servoHandle);
 
-  Serial.printf("[DERIN UYKU] PIR durumu: %d (HIGH ise max 4 sn bekleniyor)...\n", digitalRead(PIR_PIN));
+  Serial.printf("[DERIN UYKU] PIR durumu: %d (HIGH ise max 5 sn bekleniyor)...\n", digitalRead(PIR_PIN));
   unsigned long pirWaitStart = millis();
-  while (digitalRead(PIR_PIN) == HIGH && (millis() - pirWaitStart < 4000)) {
+  while (digitalRead(PIR_PIN) == HIGH && (millis() - pirWaitStart < 5000)) {
     delay(100);
   }
 
-  Serial.println("[DERIN UYKU] PIR wake-up kuruluyor...");
+  Serial.println("[DERIN UYKU] PIR RTC wake-up kuruluyor...");
   pinMode(PIR_PIN, INPUT_PULLDOWN);
-  gpio_pulldown_en((gpio_num_t)PIR_PIN);
-  gpio_pullup_dis((gpio_num_t)PIR_PIN);
+  rtc_gpio_init((gpio_num_t)PIR_PIN);
+  rtc_gpio_set_direction((gpio_num_t)PIR_PIN, RTC_GPIO_MODE_INPUT_ONLY);
+  rtc_gpio_pulldown_en((gpio_num_t)PIR_PIN);
+  rtc_gpio_pullup_dis((gpio_num_t)PIR_PIN);
+  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
   esp_sleep_enable_ext1_wakeup_io(1ULL << PIR_PIN, ESP_EXT1_WAKEUP_ANY_HIGH);
 
   Serial.println("[DERIN UYKU] ESP32 derin uykuya geciyor! Odaya girildiginde PIR ile uyanacak.");

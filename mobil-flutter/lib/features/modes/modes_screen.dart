@@ -171,7 +171,7 @@ class ModesScreen extends StatelessWidget {
                           const SizedBox(width: 8),
                           const Expanded(
                             child: Text(
-                              'PIR + Çift Sonar nöbette. Algılanan hareketler anlık bildirim ve Özetler kutusuna düşer.',
+                              'PIR sensörüyle hareket nöbeti + Ultrasonik ile mesafe ölçümü. Algılanan hareketler anlık bildirim ve Özetler kutusuna düşer.',
                               style: TextStyle(fontSize: 11, color: Colors.white70),
                             ),
                           ),
@@ -339,8 +339,8 @@ class ModesScreen extends StatelessWidget {
                       Expanded(
                         child: Text(
                           state.postureBad
-                              ? 'DİKKAT: Ekrana çok yaklaştınız (${state.humanCm ?? "<35"} cm)! Uzaklaşana kadar robot uyarır.'
-                              : 'Mesafe: ${state.humanCm != null ? "${state.humanCm} cm" : "Bekleniyor"} • $pcSideTxt',
+                              ? 'DİKKAT: Ekrana çok yaklaştınız (Siz: ${state.humanCm ?? "<35"} cm | PC: ${state.pcCm != null ? "${state.pcCm} cm" : "-"})! Uzaklaşana kadar robot uyarır.'
+                              : 'Siz: ${state.humanCm != null ? "${state.humanCm} cm" : "-"} • PC: ${state.pcCm != null ? "${state.pcCm} cm" : "-"} • $pcSideTxt',
                           style: TextStyle(
                             fontSize: 11,
                             color: state.postureBad ? Colors.redAccent : Colors.white70,

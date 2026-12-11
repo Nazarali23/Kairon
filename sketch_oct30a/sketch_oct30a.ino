@@ -32,7 +32,12 @@ void setup() {
   delay(1000);
   NetGuard::begin();
 #if USE_PIR
+  rtc_gpio_deinit((gpio_num_t)PIR_PIN);
   pinMode(PIR_PIN, INPUT_PULLDOWN);
+  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1) {
+    Serial.println("[DERIN UYKU] PIR hareketi ile uyanildi!");
+    lastPresenceMs = millis();
+  }
 #endif
 
 #if USE_SERVOS
@@ -62,7 +67,7 @@ void setup() {
 
   sonar.begin();
 #if USE_SONAR
-  sonar.setEnabled(false);  // Baslangicta kapali: konusma basladiginda acilir, 10sn sonra kapanir
+  sonar.setEnabled(true);   // Donanimsal RMT (%0 CPU): uyanikken kullanici izler, uykuda otomatik durur
 #endif
 
   Serial.printf("PSRAM: %d, boyut: %u\n", psramFound(), ESP.getPsramSize());
@@ -140,6 +145,10 @@ void setup() {
   }
 
   // Wi-Fi AP kurulum modunda degilse yuz gorevini simdi guvenle baslat
+  idleEnteredMs = millis();
+  idleActEnd = millis() + 2000;
+  nextIdleHeadMs = millis() + 2500;
+  lastActivity = millis();
   if (!wifiMgr.inAP && faceHandle == nullptr) {
     xTaskCreatePinnedToCore(faceTask, "face", 8192, NULL, 1, &faceHandle, 1);
   }
@@ -169,12 +178,33 @@ void loop() {
   wifiMgr.watchdog();                    // baglanti koparsa yeniden baglan
   modesTick();                           // Akilli modlar (Odak/Pomodoro+Postur, Bekci, Care, Sleep)
 
-#if USE_SONAR
-  // Konusma sonrasi 10sn gecinse sonari kapat (odak/bekci/care modu kapaliysa)
-  if (sonarConvUntilMs != 0 && millis() > sonarConvUntilMs) {
-    sonar.setEnabled(false);
-    sonarConvUntilMs = 0;
-    Serial.println("[SONAR] konusma penceresi kapandi, sonar kapatildi");
+#if USE_PIR
+  // Normal uyku (goz kapama veya saat ekrani) durumunda PIR sensoru aktif olur ve hareketle uyandirir;
+  // aktif uyanik bosta beklemede PIR gereksiz yere tetiklenmez.
+  {
+    static unsigned long sleepWatchSinceMs = 0;
+    static unsigned long lastSleepPirMs = 0;
+    static int wakePirStreak = 0;
+    bool watchWakePir = (robotAsleepNow && !isModeActive("sleep") && powerOn && state == IDLE);
+    if (watchWakePir) {
+      unsigned long now = millis();
+      if (sleepWatchSinceMs == 0) sleepWatchSinceMs = now;
+      if (now - sleepWatchSinceMs >= 1800UL && ms_since(lastSleepPirMs) >= 45UL) {
+        lastSleepPirMs = now;
+        wakePirStreak = (digitalRead(PIR_PIN) == HIGH) ? min(5, wakePirStreak + 1) : 0;
+        if (wakePirStreak >= 2) {
+          wakePirStreak = 0;
+          sleepWatchSinceMs = 0;
+          lastActivity = now;
+          attentionUntilMs = now + ATTENTION_MS;
+          notePresence();
+          Serial.println("[UYKU PIR] Hareket algilandi -> Robot uyandiriliyor!");
+        }
+      }
+    } else {
+      sleepWatchSinceMs = 0;
+      wakePirStreak = 0;
+    }
   }
 #endif
 

@@ -42,6 +42,8 @@ class RobotStateModel {
   final bool postureBad;
   final int? humanCm;
   final int? pcCm;
+  final int? sonarLeftCm;
+  final int? sonarRightCm;
   final String localIp;
   final int lastLiveMs;
   final int? core0Pct;
@@ -93,6 +95,8 @@ class RobotStateModel {
     this.postureBad = false,
     this.humanCm,
     this.pcCm,
+    this.sonarLeftCm,
+    this.sonarRightCm,
     this.localIp = '',
     this.lastLiveMs = 0,
     this.core0Pct,
@@ -281,6 +285,8 @@ class RobotStateModel {
       postureBad: (json['posture_bad'] as bool?) ?? prev?.postureBad ?? false,
       humanCm: (json['human_cm'] as num?)?.toInt() ?? prev?.humanCm,
       pcCm: (json['pc_cm'] as num?)?.toInt() ?? prev?.pcCm,
+      sonarLeftCm: (json['sonar_l_cm'] as num?)?.toInt() ?? prev?.sonarLeftCm,
+      sonarRightCm: (json['sonar_r_cm'] as num?)?.toInt() ?? prev?.sonarRightCm,
       localIp: (json['local_ip'] ?? json['ip'])?.toString() ?? prev?.localIp ?? '',
       lastLiveMs: (json['ip'] != null || json['pomo_phase'] != null || json['up_s'] != null)
           ? DateTime.now().millisecondsSinceEpoch
@@ -404,6 +410,8 @@ class RobotStateModel {
       postureBad: postureBad ?? this.postureBad,
       humanCm: humanCm ?? this.humanCm,
       pcCm: pcCm ?? this.pcCm,
+      sonarLeftCm: sonarLeftCm,
+      sonarRightCm: sonarRightCm,
       localIp: localIp ?? this.localIp,
       lastLiveMs: lastLiveMs ?? this.lastLiveMs,
       core0Pct: core0Pct,
