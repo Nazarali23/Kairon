@@ -289,9 +289,9 @@ const int MAX_SEC = 8;
 const int MAX_SAMPLES = SR * MAX_SEC;
 const int PRE = 10;
 const int SILENCE_CHUNKS = 30;       // 30 chunk (~480ms sessizlik)
-const float THRESH_MULT = 2.8f;      // normal konusmayi kacirmamasi icin dengeli hassasiyet
-const float THRESH_ADD = 65.0f;
-const int MIN_VOICED_CHUNKS = 12;    // en az ~192ms gercek ses parcasi
+const float THRESH_MULT = 3.4f;      // gurultu esigini koruyup gercek sesi yakala
+const float THRESH_ADD = 80.0f;
+const int MIN_VOICED_CHUNKS = 14;    // en az ~224ms gercek ses parcasi
 
 // ---- Ses cikisi / robot sesi ----
 const int OUT_RATE = 24000;
