@@ -20,6 +20,23 @@ class RobotStateModel {
   final String consoleOutput;
   final int screenBrightness;
 
+  // V3: Donanim modulu kapatma anahtarlari, Pomodoro, Care ve Canli Telemetri
+  final bool micEnabled;
+  final bool speakerEnabled;
+  final bool servoEnabled;
+  final int pomodoroWorkMin;
+  final int pomodoroBreakMin;
+  final int pomodoroPhase; // 0: idle, 1: work, 2: break
+  final int pomodoroRemSec;
+  final bool pomodoroPaused;
+  final int careIntervalMin;
+  final int pcSensorSide; // 0: otomatik, 1: sol, 2: sag
+  final bool postureBad;
+  final int? humanCm;
+  final int? pcCm;
+  final String localIp;
+  final int lastLiveMs;
+
   RobotStateModel({
     required this.id,
     required this.configVersion,
@@ -41,12 +58,26 @@ class RobotStateModel {
     this.consoleCmd = '',
     this.consoleOutput = '',
     this.screenBrightness = 100,
+    this.micEnabled = true,
+    this.speakerEnabled = true,
+    this.servoEnabled = true,
+    this.pomodoroWorkMin = 25,
+    this.pomodoroBreakMin = 5,
+    this.pomodoroPhase = 0,
+    this.pomodoroRemSec = 25 * 60,
+    this.pomodoroPaused = false,
+    this.careIntervalMin = 45,
+    this.pcSensorSide = 0,
+    this.postureBad = false,
+    this.humanCm,
+    this.pcCm,
+    this.localIp = '',
+    this.lastLiveMs = 0,
   });
 
-  factory RobotStateModel.fromJson(Map<String, dynamic> json) {
-    // style_mode int ya da string gelebilir (0: komik, 1: ciddi, ...)
+  factory RobotStateModel.fromJson(Map<String, dynamic> json, {RobotStateModel? prev}) {
     String parseStyle(dynamic val) {
-      if (val == null) return 'otomatik';
+      if (val == null) return prev?.styleMode ?? 'otomatik';
       if (val is int) {
         const styles = ['komik', 'ciddi', 'zeki', 'soguk', 'sevimli', 'otomatik'];
         if (val >= 0 && val < styles.length) return styles[val];
@@ -55,22 +86,25 @@ class RobotStateModel {
       return val.toString();
     }
 
-    // volume hem 0-1.0 double hem 0-100 int gelebilir
     int parseVolume(dynamic val) {
-      if (val == null) return 80;
+      if (val == null) return prev?.volume ?? 80;
       if (val is num) {
         if (val <= 1.0 && val > 0) return (val * 100).round();
         return val.toInt().clamp(0, 100);
       }
-      return 80;
+      return prev?.volume ?? 80;
     }
 
-    // active_mode int ya da string gelebilir (Coklu Mod bitmask veya legacy int)
+    bool mic = prev?.micEnabled ?? true;
+    bool spk = prev?.speakerEnabled ?? true;
+    bool srv = prev?.servoEnabled ?? true;
+    int pomoW = prev?.pomodoroWorkMin ?? 25;
+    int pomoB = prev?.pomodoroBreakMin ?? 5;
+
     String parseActiveMode(dynamic val) {
-      if (val == null) return 'normal';
+      if (val == null) return prev?.activeMode ?? 'normal';
       if (val is int) {
         if (val >= 64) {
-          // Bitmask: 64: bayrak, 1: normal, 2: focus, 4: sleep, 8: guard, 16: care, 32: office
           final active = <String>[];
           if ((val & 1) != 0) active.add('normal');
           if ((val & 2) != 0) active.add('focus');
@@ -78,6 +112,14 @@ class RobotStateModel {
           if ((val & 8) != 0) active.add('guard');
           if ((val & 16) != 0) active.add('care');
           if ((val & 32) != 0) active.add('office');
+
+          mic = (val & 256) == 0;
+          spk = (val & 512) == 0;
+          srv = (val & 1024) == 0;
+          final pw = (val >> 11) & 0x3F;
+          if (pw >= 1 && pw <= 60) pomoW = pw;
+          final pb = (val >> 17) & 0x1F;
+          if (pb >= 1 && pb <= 30) pomoB = pb;
           return active.isEmpty ? 'normal' : active.join(',');
         }
         const modes = ['normal', 'focus', 'sleep', 'guard', 'care', 'office'];
@@ -87,27 +129,160 @@ class RobotStateModel {
       return val.toString();
     }
 
+    final parsedModes = json['modes']?.toString() ?? parseActiveMode(json['active_mode']);
+
+    // Acik boolean / int alanlar varsa bitmask uzerine yazar
+    if (json['mic_enabled'] is bool) mic = json['mic_enabled'] as bool;
+    if (json['mic'] is bool) mic = json['mic'] as bool;
+    if (json['speaker_enabled'] is bool) spk = json['speaker_enabled'] as bool;
+    if (json['spk'] is bool) spk = json['spk'] as bool;
+    if (json['servo_enabled'] is bool) srv = json['servo_enabled'] as bool;
+    if (json['srv'] is bool) srv = json['srv'] as bool;
+    if (json['pomodoro_work_min'] is num) pomoW = (json['pomodoro_work_min'] as num).toInt().clamp(1, 60);
+    if (json['pomodoro_break_min'] is num) pomoB = (json['pomodoro_break_min'] as num).toInt().clamp(1, 30);
+
     return RobotStateModel(
-      id: json['id'] as int? ?? 1,
-      configVersion: json['config_version'] as int? ?? 0,
-      powerOn: json['power_on'] as bool? ?? true,
+      id: json['id'] as int? ?? prev?.id ?? 1,
+      configVersion: json['config_version'] as int? ?? prev?.configVersion ?? 0,
+      powerOn: json['power_on'] as bool? ?? prev?.powerOn ?? true,
       volume: parseVolume(json['volume']),
-      ttsSpeed: (json['tts_speed'] as num?)?.toDouble() ?? 1.0,
-      ttsPitch: (json['tts_pitch'] as num?)?.toDouble() ?? 1.0,
-      robotMix: (json['robot_mix'] as num?)?.toDouble() ?? 0.0,
+      ttsSpeed: (json['tts_speed'] as num?)?.toDouble() ?? prev?.ttsSpeed ?? 1.0,
+      ttsPitch: (json['tts_pitch'] as num?)?.toDouble() ?? prev?.ttsPitch ?? 1.0,
+      robotMix: (json['robot_mix'] as num?)?.toDouble() ?? prev?.robotMix ?? 0.0,
       styleMode: parseStyle(json['style_mode']),
-      activeMode: parseActiveMode(json['active_mode']),
-      faceStyle: json['face_style']?.toString() ?? 'cute',
-      builtinDaysOn: json['builtin_days_on'] as bool? ?? true,
-      quietUntilEpoch: json['quiet_until_epoch'] as int? ?? 0,
-      lastSeenEpoch: json['last_seen_epoch'] as int? ?? 0,
-      eyeColor: json['eye_color']?.toString() ?? '#00FFFF',
-      aiColorMode: json['ai_color_mode'] as bool? ?? false,
-      pendingSay: json['pending_say']?.toString() ?? '',
-      roomOccupied: json['room_occupied'] as bool? ?? false,
-      consoleCmd: json['console_cmd']?.toString() ?? '',
-      consoleOutput: json['console_output']?.toString() ?? '',
-      screenBrightness: (json['screen_brightness'] as num?)?.toInt() ?? 100,
+      activeMode: parsedModes,
+      faceStyle: json['face_style']?.toString() ?? prev?.faceStyle ?? 'cute',
+      builtinDaysOn: json['builtin_days_on'] as bool? ?? prev?.builtinDaysOn ?? true,
+      quietUntilEpoch: json['quiet_until_epoch'] as int? ?? prev?.quietUntilEpoch ?? 0,
+      lastSeenEpoch: json['last_seen_epoch'] as int? ?? prev?.lastSeenEpoch ?? 0,
+      eyeColor: json['eye_color']?.toString() ?? prev?.eyeColor ?? '#00FFFF',
+      aiColorMode: json['ai_color_mode'] as bool? ?? prev?.aiColorMode ?? false,
+      pendingSay: json['pending_say']?.toString() ?? prev?.pendingSay ?? '',
+      roomOccupied: (json['room_occupied'] as bool?) ?? (json['occ'] as bool?) ?? prev?.roomOccupied ?? false,
+      consoleCmd: json['console_cmd']?.toString() ?? prev?.consoleCmd ?? '',
+      consoleOutput: json['console_output']?.toString() ?? prev?.consoleOutput ?? '',
+      screenBrightness: (json['screen_brightness'] as num?)?.toInt() ??
+          (json['bright'] as num?)?.toInt() ??
+          prev?.screenBrightness ??
+          100,
+      micEnabled: mic,
+      speakerEnabled: spk,
+      servoEnabled: srv,
+      pomodoroWorkMin: pomoW,
+      pomodoroBreakMin: pomoB,
+      pomodoroPhase: (json['pomodoro_phase'] as num?)?.toInt() ??
+          (json['pomo_phase'] as num?)?.toInt() ??
+          prev?.pomodoroPhase ??
+          0,
+      pomodoroRemSec: (json['pomodoro_rem_sec'] as num?)?.toInt() ??
+          (json['pomo_rem'] as num?)?.toInt() ??
+          prev?.pomodoroRemSec ??
+          (pomoW * 60),
+      pomodoroPaused: (json['pomodoro_paused'] as bool?) ??
+          (json['pomo_paused'] as bool?) ??
+          prev?.pomodoroPaused ??
+          false,
+      careIntervalMin: (json['care_interval_min'] as num?)?.toInt() ?? prev?.careIntervalMin ?? 45,
+      pcSensorSide: (json['pc_sensor_side'] as num?)?.toInt() ??
+          (json['pc_side'] as num?)?.toInt() ??
+          prev?.pcSensorSide ??
+          0,
+      postureBad: (json['posture_bad'] as bool?) ?? prev?.postureBad ?? false,
+      humanCm: (json['human_cm'] as num?)?.toInt() ?? prev?.humanCm,
+      pcCm: (json['pc_cm'] as num?)?.toInt() ?? prev?.pcCm,
+      localIp: (json['local_ip'] ?? json['ip'])?.toString() ?? prev?.localIp ?? '',
+      lastLiveMs: (json['ip'] != null || json['pomo_phase'] != null || json['up_s'] != null)
+          ? DateTime.now().millisecondsSinceEpoch
+          : (prev?.lastLiveMs ?? 0),
+    );
+  }
+
+  static int encodeActiveModeInt({
+    required List<String> modes,
+    required bool micEnabled,
+    required bool speakerEnabled,
+    required bool servoEnabled,
+    required int pomodoroWorkMin,
+    required int pomodoroBreakMin,
+  }) {
+    final clean = modes.toSet();
+    if (clean.isEmpty) clean.add('normal');
+    int val = 64;
+    if (clean.contains('normal')) val |= 1;
+    if (clean.contains('focus')) val |= 2;
+    if (clean.contains('sleep')) val |= 4;
+    if (clean.contains('guard')) val |= 8;
+    if (clean.contains('care')) val |= 16;
+    if (clean.contains('office')) val |= 32;
+    if (!micEnabled) val |= 256;
+    if (!speakerEnabled) val |= 512;
+    if (!servoEnabled) val |= 1024;
+    val |= (pomodoroWorkMin.clamp(1, 60) & 0x3F) << 11;
+    val |= (pomodoroBreakMin.clamp(1, 30) & 0x1F) << 17;
+    return val;
+  }
+
+  RobotStateModel copyWith({
+    int? configVersion,
+    bool? powerOn,
+    int? volume,
+    String? styleMode,
+    String? activeMode,
+    int? screenBrightness,
+    bool? micEnabled,
+    bool? speakerEnabled,
+    bool? servoEnabled,
+    int? pomodoroWorkMin,
+    int? pomodoroBreakMin,
+    int? pomodoroPhase,
+    int? pomodoroRemSec,
+    bool? pomodoroPaused,
+    int? careIntervalMin,
+    int? pcSensorSide,
+    bool? postureBad,
+    int? humanCm,
+    int? pcCm,
+    String? localIp,
+    int? lastLiveMs,
+    bool? roomOccupied,
+    String? consoleOutput,
+  }) {
+    return RobotStateModel(
+      id: id,
+      configVersion: configVersion ?? this.configVersion,
+      powerOn: powerOn ?? this.powerOn,
+      volume: volume ?? this.volume,
+      ttsSpeed: ttsSpeed,
+      ttsPitch: ttsPitch,
+      robotMix: robotMix,
+      styleMode: styleMode ?? this.styleMode,
+      activeMode: activeMode ?? this.activeMode,
+      faceStyle: faceStyle,
+      builtinDaysOn: builtinDaysOn,
+      quietUntilEpoch: quietUntilEpoch,
+      lastSeenEpoch: lastSeenEpoch,
+      eyeColor: eyeColor,
+      aiColorMode: aiColorMode,
+      pendingSay: pendingSay,
+      roomOccupied: roomOccupied ?? this.roomOccupied,
+      consoleCmd: consoleCmd,
+      consoleOutput: consoleOutput ?? this.consoleOutput,
+      screenBrightness: screenBrightness ?? this.screenBrightness,
+      micEnabled: micEnabled ?? this.micEnabled,
+      speakerEnabled: speakerEnabled ?? this.speakerEnabled,
+      servoEnabled: servoEnabled ?? this.servoEnabled,
+      pomodoroWorkMin: pomodoroWorkMin ?? this.pomodoroWorkMin,
+      pomodoroBreakMin: pomodoroBreakMin ?? this.pomodoroBreakMin,
+      pomodoroPhase: pomodoroPhase ?? this.pomodoroPhase,
+      pomodoroRemSec: pomodoroRemSec ?? this.pomodoroRemSec,
+      pomodoroPaused: pomodoroPaused ?? this.pomodoroPaused,
+      careIntervalMin: careIntervalMin ?? this.careIntervalMin,
+      pcSensorSide: pcSensorSide ?? this.pcSensorSide,
+      postureBad: postureBad ?? this.postureBad,
+      humanCm: humanCm ?? this.humanCm,
+      pcCm: pcCm ?? this.pcCm,
+      localIp: localIp ?? this.localIp,
+      lastLiveMs: lastLiveMs ?? this.lastLiveMs,
     );
   }
 
@@ -121,13 +296,13 @@ class RobotStateModel {
         .toList();
   }
 
-  bool isModeActive(String mode) {
-    return activeModesList.contains(mode);
-  }
+  bool isModeActive(String mode) => activeModesList.contains(mode);
 
-  /// Robot son 60 saniye içinde sinyal gönderdiyse çevrimiçi kabul edilir
+  /// Robot son 60 sn DB sinyali VEYA son 35 sn Realtime/LAN pingi verdiyse cevrimici
   bool get isOnline {
-    final nowEpoch = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (lastLiveMs > 0 && (nowMs - lastLiveMs) < 35000) return true;
+    final nowEpoch = nowMs ~/ 1000;
     return (nowEpoch - lastSeenEpoch) < 60;
   }
 }

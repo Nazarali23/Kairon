@@ -19,6 +19,7 @@ from typing import Optional, Any
 
 from .config import load_config, AppConfig
 from .cloud.supabase import SupabaseClient
+from .cloud.realtime import SupabaseRealtimeClient, LocalLanServer
 from .cloud.models import Command, CommandStatus
 from .security.signing import SigningVerifier
 from .ui.pairing_dialog import PairingHelper
@@ -59,6 +60,88 @@ class KaironAgentApp:
             secret=self.config.hmac_secret,
             window_seconds=self.config.security.timestamp_window_s
         )
+        self._cmd_wake: Optional[asyncio.Event] = None
+        self._seen_lan_nonces: set[str] = set()
+        self.robot_lan_ip: Optional[str] = None
+        self.realtime = SupabaseRealtimeClient(
+            supabase_url=self.config.cloud.supabase_url,
+            api_key=self.config.service_role_key,
+            on_pc_command_event=self._wake_poll,
+            on_broadcast_event=self._on_realtime_broadcast,
+            owner_id_getter=lambda: self.owner_id,
+            lan_port=8765,
+        )
+        self.lan_server = LocalLanServer(
+            port=8765,
+            owner_id_getter=lambda: self.owner_id,
+            on_command=self._handle_lan_command,
+        )
+
+    def _wake_poll(self) -> None:
+        if self._cmd_wake:
+            self._cmd_wake.set()
+
+    async def _on_realtime_broadcast(self, event: str, payload: dict) -> None:
+        if event == "robot_state_live":
+            ip = payload.get("ip")
+            if ip:
+                self.robot_lan_ip = ip
+        elif event == "pc_cmd":
+            utt = (payload.get("utterance") or "").strip()
+            if utt:
+                asyncio.create_task(self._handle_lan_command(payload))
+        elif event == "who_is_there":
+            await self.realtime.send_pc_hello()
+
+    async def _handle_lan_command(self, data: dict) -> dict:
+        nonce = str(data.get("nonce") or "")
+        if nonce and nonce in self._seen_lan_nonces:
+            return {"ok": True, "dedup": True}
+        if nonce:
+            if len(self._seen_lan_nonces) > 200:
+                self._seen_lan_nonces.clear()
+            self._seen_lan_nonces.add(nonce)
+
+        utt = str(data.get("utterance") or "").strip()
+        if not utt:
+            return {"ok": False, "error": "empty_utterance"}
+        logger.info(f"[LAN/RT] Anlik PC komutu alindi: '{utt}'")
+
+        async def _run_bg():
+            result_msg, summary_body = await self._execute_task(utt)
+            logger.info(f"[✓] Anlik gorev tamamlandi: {result_msg}")
+            await self._deliver_result(utt, result_msg, summary_body)
+
+        asyncio.create_task(_run_bg())
+        return {"ok": True, "accepted": True}
+
+    async def _deliver_result(self, task_title_raw: str, result_msg: str, summary_body: Optional[str]) -> None:
+        # 1. Robot LAN varsa dogrudan veya Realtime Broadcast ile seslendir (en hizli)
+        spoken = False
+        if self.robot_lan_ip:
+            try:
+                import httpx
+                async with httpx.AsyncClient(timeout=1.5) as cl:
+                    r = await cl.post(f"http://{self.robot_lan_ip}/api/config", json={"pending_say": result_msg[:250]})
+                    if r.status_code == 200:
+                        spoken = True
+            except Exception:
+                pass
+        if not spoken:
+            await self.realtime.send_broadcast("say", {"text": result_msg[:250], "op_id": f"pc_{int(asyncio.get_event_loop().time()*1000)}"})
+            await self.supabase.say(result_msg)
+
+        # 2. Mobil Uygulamaya Ozet Raporu Gonder (app_inbox)
+        task_title = (task_title_raw or "").strip()
+        for pfix in ["/ajan-yap", "/ajanyap", "/pc", "ajan yap", "ajan:"]:
+            if task_title.lower().startswith(pfix):
+                task_title = task_title[len(pfix):].strip()
+        inbox_title = f"Özet: {task_title[:45]}" if task_title else "PC Ajanı Raporu"
+        await self.supabase.send_inbox_summary(
+            title=inbox_title,
+            body=summary_body or result_msg,
+            user_id=self.owner_id
+        )
 
     async def start(self):
         self.running = True
@@ -86,16 +169,21 @@ class KaironAgentApp:
         if self.gui:
             self.gui.set_online_status(hb_ok)
 
-        # Arka plan görevleri
+        # Arka plan gorevleri (Realtime WebSocket + LAN Sunucu + Yedek Yoklama + Heartbeat)
+        self._cmd_wake = asyncio.Event()
+        await self.lan_server.start()
         heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         poll_task = asyncio.create_task(self._poll_loop())
+        rt_task = asyncio.create_task(self.realtime.run())
 
         try:
-            await asyncio.gather(heartbeat_task, poll_task)
+            await asyncio.gather(heartbeat_task, poll_task, rt_task)
         except asyncio.CancelledError:
             pass
         finally:
-            logger.info("Ajan kapatılıyor, durum güncelleniyor...")
+            logger.info("Ajan kapatiliyor, durum güncelleniyor...")
+            self.realtime.stop()
+            await self.lan_server.stop()
             await self.supabase.heartbeat(online=False, busy=False)
             if self.gui:
                 self.gui.set_online_status(False)
@@ -132,9 +220,9 @@ class KaironAgentApp:
             await asyncio.sleep(self.config.cloud.heartbeat_s)
 
     async def _poll_loop(self):
-        """pc_commands kuyruğunu periyodik olarak kontrol eder."""
+        """Olay tabanli (Realtime WS tetiklemeli) komut yoklama dongusu. Yedek bekleme 45 sn."""
         while self.running:
-            sleep_interval = self.config.cloud.poll_idle_s
+            sleep_interval = max(float(self.config.cloud.poll_idle_s), 45.0)
 
             try:
                 pending_cmds = await self.supabase.fetch_pending(limit=3)
@@ -156,11 +244,18 @@ class KaironAgentApp:
                         logger.warning("[AĞ] İnternet bağlantısı kesildi veya bilgisayar uykudan uyandı. Yeniden bağlanma bekleniyor...")
                     if self.gui:
                         self.gui.set_online_status(False)
-                    sleep_interval = max(sleep_interval, 15.0)
+                    sleep_interval = max(sleep_interval, 25.0)
                 else:
                     logger.error(f"Komut yoklama hatası: {e}")
 
-            await asyncio.sleep(sleep_interval)
+            if self._cmd_wake:
+                self._cmd_wake.clear()
+                try:
+                    await asyncio.wait_for(self._cmd_wake.wait(), timeout=sleep_interval)
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(sleep_interval)
 
     async def _process_command(self, cmd: Command):
         logger.info(f"[+] Yeni komut yakalandı: ID={cmd.id}, kind={cmd.kind}, utterance='{cmd.utterance}'")
@@ -197,22 +292,8 @@ class KaironAgentApp:
         )
         logger.info(f"[✓] Görev tamamlandı: {result_msg}")
 
-        # 5. Robota Konuşma Bildirimi Gönder
-        await self.supabase.say(result_msg)
-
-        # 6. Mobil Uygulamaya Özet Raporu Gönder (app_inbox)
-        owner_id = self.owner_id
-        task_title = (utterance or "").strip()
-        for pfix in ["/ajan-yap", "/ajanyap", "/pc", "ajan yap", "ajan:"]:
-            if task_title.lower().startswith(pfix):
-                task_title = task_title[len(pfix):].strip()
-        inbox_title = f"Özet: {task_title[:45]}" if task_title else "PC Ajanı Raporu"
-
-        await self.supabase.send_inbox_summary(
-            title=inbox_title,
-            body=summary_body or result_msg,
-            user_id=owner_id
-        )
+        # 5. Robota Konuşma Bildirimi ve Mobil Ozet Iletimi
+        await self._deliver_result(cmd.utterance, result_msg, summary_body)
 
     async def _execute_task(self, utterance: str) -> tuple[str, str]:
         """

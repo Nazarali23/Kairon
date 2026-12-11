@@ -11,6 +11,7 @@
 #include <ESP_I2S.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7789.h>
+#include <ESPmDNS.h>
 #include "esp_sleep.h"
 #include "esp_heap_caps.h"
 #include "driver/gpio.h"
@@ -95,13 +96,46 @@ const char* SYSTEM_PROMPT_BASE =
 #define SONAR_R_TRIG    40     // sag sensor Trig
 #define SONAR_R_ECHO    39     // sag sensor Echo  (5V cikis! bolucu kullan)
 
-// ---- IoT ve Mod Degiskenleri ----
+// ---- IoT, Donanim Anahtarlari ve Mod Degiskenleri ----
 bool powerOn = true;
 int activeMode = 0;        // 0: Normal, 1: Calisma, 2: Uyku, 3: Disarida
 String activeModesStr = "normal"; // Coklu mod: "normal,office", "office,focus", vb.
+
+// Runtime donanim kapatma anahtarlari (mobilden anlik kontrol)
+volatile bool micEnabled = true;
+volatile bool speakerEnabled = true;
+volatile bool servoEnabled = true;
+
+// Ekran parlakligi (0..100) ve Pomodoro / Bakim ayarlari
+volatile int screenBrightness = 100;
+volatile int pomoWorkMin = 25;
+volatile int pomoBreakMin = 5;
+volatile int careIntervalMin = 45;
+volatile int pomoCmdPending = 0;     // 0: yok, 1: start, 2: pause, 3: resume, 4: break, 5: reset
+volatile bool sonarRecalibrateReq = false;
+volatile bool followupsSyncRequested = false;
+
 inline bool isModeActive(const char* m) {
   if (!m || !m[0]) return false;
   return activeModesStr.indexOf(m) >= 0;
+}
+
+inline int encodeActiveModesToInt() {
+  int val = 64;
+  if (isModeActive("normal")) val |= 1;
+  if (isModeActive("focus"))  val |= 2;
+  if (isModeActive("sleep"))  val |= 4;
+  if (isModeActive("guard"))  val |= 8;
+  if (isModeActive("care"))   val |= 16;
+  if (isModeActive("office")) val |= 32;
+  if (!micEnabled)     val |= 256;
+  if (!speakerEnabled) val |= 512;
+  if (!servoEnabled)   val |= 1024;
+  int pw = constrain((int)pomoWorkMin, 1, 60);
+  int pb = constrain((int)pomoBreakMin, 1, 30);
+  val |= ((pw & 0x3F) << 11);
+  val |= ((pb & 0x1F) << 17);
+  return val;
 }
 
 inline void updateActiveModesFromInt(int val) {
@@ -114,6 +148,14 @@ inline void updateActiveModesFromInt(int val) {
     if (val & 8) activeModesStr += "guard,";
     if (val & 16) activeModesStr += "care,";
     if (val & 32) activeModesStr += "office,";
+    // Donanim anahtarlari (0 = acik, 1 = kapali -> eski 96 degeri tumunu acik tutar)
+    micEnabled     = ((val & 256) == 0);
+    speakerEnabled = ((val & 512) == 0);
+    servoEnabled   = ((val & 1024) == 0);
+    int pw = (val >> 11) & 0x3F;
+    if (pw >= 1 && pw <= 60) pomoWorkMin = pw;
+    int pb = (val >> 17) & 0x1F;
+    if (pb >= 1 && pb <= 30) pomoBreakMin = pb;
   } else {
     // Tekil Mod / Legacy
     switch (val) {
@@ -136,23 +178,49 @@ inline void updateActiveModesFromInt(int val) {
   else if (isModeActive("guard")) activeMode = 3;
   else activeMode = 0;
 
-  Serial.printf("[MOD] Aktif modlar guncellendi: %s (int: %d)\n", activeModesStr.c_str(), val);
+  Serial.printf("[MOD] Aktif modlar: %s | mic=%d spk=%d srv=%d | pomo=%d/%d dk\n",
+                activeModesStr.c_str(), (int)micEnabled, (int)speakerEnabled, (int)servoEnabled,
+                (int)pomoWorkMin, (int)pomoBreakMin);
 }
 int faceStyle = 0;
 String robotOwnerId = "";        // Supabase owner_id (Kullanici UUID)
 volatile bool robotPairedFlag = false; // Core0/Core1 arasi atomik eslestirme bayragi
 String robotPairingPin = "";     // 6 haneli QR / Eslestirme PIN'i
+String pcLocalHost = "";         // PC ajaninin LAN IP:port adresi (ornek 192.168.1.25:8765)
 TaskHandle_t cloudTask = nullptr;
 TaskHandle_t faceHandle = nullptr;
 TaskHandle_t servoHandle = nullptr;
 SemaphoreHandle_t tftMutex = nullptr;  // SPI / ST7789 coklu gorev kilit mekanizmasi
 volatile bool tftPaused = false;       // Uyku sirasinda faceTask'i guvenle duraklatir
-char appSayBuf[320];                   // Flutter'dan gelen "bunu soyle" (core0 yazar, core1 okur)
+char appSayBuf[320];                   // PC ajani / /say dogrudan seslendirme
 volatile bool appSayReady = false;
+char appAskBuf[320];                   // Mobilden gelen YZ soru/komut (askAndSpeak)
+volatile bool appAskReady = false;
+String lastAiQuestion = "";
+String lastAiReply = "";
+volatile uint32_t aiReplySeq = 0;
+
+// Coklu kanal (LAN + Realtime + DB) cift calisma onleyici op_id tamponu
+inline bool markOpIdHandled(const String& opId) {
+  if (!opId.length()) return true;
+  static String seenOps[8];
+  static int seenPos = 0;
+  for (int i = 0; i < 8; i++) {
+    if (seenOps[i] == opId) return false; // zaten islendi
+  }
+  seenOps[seenPos] = opId;
+  seenPos = (seenPos + 1) % 8;
+  return true;
+}
 
 // Ileri bildirim (Forward declaration)
 String runConsoleCommand(String s);
 String cloudSendPcCommand(const String& utterance);
+void saveHwConfigLocal();
+void loadHwConfigLocal();
+void realtimeBroadcastEvent(const String& eventName, const String& jsonPayload);
+void realtimePauseForVoice();
+void notifyModesChanged();
 
 // ---- Mikrofon ayarlari ----
 const unsigned long SLEEP_AFTER_MS = 5UL * 60UL * 1000UL;
@@ -247,6 +315,21 @@ String cloudSendPcCommand(const String& utterance);
 void notePresence();
 void clearTempAudioBuffers();
 void goToSleep();
+
+// ---- Mod ve Ekran Paylasimli Durum Degiskenleri (Modes.h <-> Display.h/Face.h) ----
+enum PomoPhase { POMO_IDLE = 0, POMO_WORK = 1, POMO_BREAK = 2 };
+volatile int pomoPhase = POMO_IDLE;
+volatile bool pomoPaused = false;
+volatile uint32_t pomoRemSec = 25 * 60;
+volatile uint8_t pcSensorSide = 0; // 0: otomatik belirleniyor, 1: SOL PC, 2: SAG PC
+volatile bool postureBad = false;
+volatile float humanDistCm = 999.0f;
+volatile float pcDistCm = 999.0f;
+
+volatile bool alarmAlertPending = false;
+volatile unsigned long alarmAlertUntilMs = 0;
+String alarmAlertText = "";
+String alarmAlertTime = "";
 
 unsigned long ms_since(unsigned long t) {
   unsigned long n = millis();

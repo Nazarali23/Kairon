@@ -36,7 +36,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (ok) {
         _sayController.clear();
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Konuşma metni robota iletildi!')),
+          const SnackBar(content: Text('Mesaj Kairon yapay zekasına iletildi!')),
         );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -180,15 +180,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildStatusBadges(dynamic state, bool isPcOnline) {
+    final service = context.read<SupabaseService>();
     final bool isRobotOnline = state?.isOnline ?? false;
     final bool isRoomOccupied = state?.roomOccupied ?? false;
+    final String robotLabel = isRobotOnline
+        ? (service.isLanConnected ? 'LAN Canlı' : 'Çevrimiçi')
+        : 'Çevrimdışı';
 
     return Row(
       children: [
         Expanded(
           child: _badgeCard(
             label: 'Robot',
-            status: isRobotOnline ? 'Çevrimiçi' : 'Çevrimdışı',
+            status: robotLabel,
             color: isRobotOnline ? Colors.greenAccent : Colors.redAccent,
             icon: Icons.smart_toy,
           ),
@@ -383,6 +387,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildQuickSayCard() {
+    final service = context.watch<SupabaseService>();
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -391,18 +396,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
           children: [
             const Row(
               children: [
-                Icon(Icons.record_voice_over, color: Color(0xFF00E5FF), size: 20),
+                Icon(Icons.auto_awesome, color: Color(0xFF00E5FF), size: 20),
                 SizedBox(width: 8),
-                Text('Kairon\'a Söylet (pending_say)', style: TextStyle(fontWeight: FontWeight.bold)),
+                Expanded(
+                  child: Text(
+                    'Kairon\'a Sor / Komut Ver (YZ & İşlem)',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
               ],
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Seri monitör gibi doğrudan yapay zekaya gider; Kairon soruyu yanıtlar veya görevi gerçekleştirir.',
+              style: TextStyle(fontSize: 11, color: Colors.grey),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _sayController,
               maxLength: 250,
               maxLines: 2,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => _handleSend(),
               decoration: InputDecoration(
-                hintText: 'Robota seslendirmek istediğiniz Türkçe cümleyi yazın...',
+                hintText: 'Örn: Masaüstündeki PDF\'leri düzenle, saat kaç, bana bir fıkra anlat...',
                 hintStyle: const TextStyle(fontSize: 13, color: Colors.grey),
                 filled: true,
                 fillColor: const Color(0xFF131A26),
@@ -420,7 +437,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 icon: _isSending
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.send, size: 16),
-                label: const Text('Seslendir'),
+                label: const Text('YZ\'ye Gönder'),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF00E5FF),
                   foregroundColor: Colors.black,
@@ -428,6 +445,41 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ),
             ),
+            if (service.isAiWaiting || service.lastAiReply.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0D1420),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF00E5FF).withAlpha(80)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (service.lastAiQuestion.isNotEmpty)
+                      Text(
+                        'Siz: ${service.lastAiQuestion}',
+                        style: const TextStyle(fontSize: 11, color: Colors.grey),
+                      ),
+                    const SizedBox(height: 4),
+                    service.isAiWaiting
+                        ? const Row(
+                            children: [
+                              SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF00E5FF))),
+                              SizedBox(width: 8),
+                              Text('Kairon düşünüyor ve yanıt hazırlıyor...', style: TextStyle(fontSize: 12, color: Color(0xFF00E5FF))),
+                            ],
+                          )
+                        : Text(
+                            'Kairon: ${service.lastAiReply}',
+                            style: const TextStyle(fontSize: 13, color: Colors.white, height: 1.35),
+                          ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -447,6 +499,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('Hızlı Donanım Kontrolleri', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                FilterChip(
+                  avatar: Icon(Icons.precision_manufacturing, size: 16, color: state.servoEnabled ? Colors.black : Colors.grey),
+                  label: const Text('Servolar', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                  selected: state.servoEnabled,
+                  selectedColor: const Color(0xFF00E5FF),
+                  onSelected: (v) => service.setHardwareSettings(servoEnabled: v),
+                ),
+                FilterChip(
+                  avatar: Icon(state.micEnabled ? Icons.mic : Icons.mic_off, size: 16, color: state.micEnabled ? Colors.black : Colors.grey),
+                  label: const Text('Mikrofon', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                  selected: state.micEnabled,
+                  selectedColor: Colors.greenAccent,
+                  onSelected: (v) => service.setHardwareSettings(micEnabled: v),
+                ),
+                FilterChip(
+                  avatar: Icon(state.speakerEnabled ? Icons.volume_up : Icons.volume_off, size: 16, color: state.speakerEnabled ? Colors.black : Colors.grey),
+                  label: const Text('Hoparlör', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                  selected: state.speakerEnabled,
+                  selectedColor: Colors.amberAccent,
+                  onSelected: (v) => service.setHardwareSettings(speakerEnabled: v),
+                ),
+              ],
+            ),
             const SizedBox(height: 12),
             // Ses Seviyesi
             Row(

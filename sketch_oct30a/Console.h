@@ -138,13 +138,24 @@ String runConsoleCommand(String s) {
   if (s.startsWith("/sonar")) {
     String a = s.substring(6); a.trim();
     if (a.startsWith("test")) { sonar.selfTest(); return "Sonar self-test tamamlandi."; }
+    if (a.startsWith("recal") || a.startsWith("kal")) { sonarRecalibrateReq = true; return "90 derece PC/Insan sonar kalibrasyonu baslatildi."; }
     if (a.startsWith("log")) { bool on = a.indexOf("on") >= 0; sonar.setDebug(on); return on ? "Sonar log ACIK" : "Sonar log KAPALI"; }
     if (a.startsWith("on")) sonar.setEnabled(true);
     else if (a.startsWith("off")) sonar.setEnabled(false);
     sonar.printStatus();
     return "Sonar durumu: " + String(sonar.enabled() ? "ETKIN" : "DEVRE DISI") +
-           " | Mesafe: " + String(sonar.nearestCm(), 1) + " cm" +
+           " | Ham L/R: " + String(sonar.rawLeftCm(), 0) + "/" + String(sonar.rawRightCm(), 0) + " cm" +
+           " | PC=" + String(pcSensorSide == 1 ? "SOL" : (pcSensorSide == 2 ? "SAG" : "OTO")) +
            " | Gorunur: " + String(sonar.userVisible() ? "EVET" : "HAYIR");
+  }
+  if (s.startsWith("/pomo")) {
+    String a = s.substring(5); a.trim();
+    if (a == "start" || a == "baslat") pomoCmdPending = 1;
+    else if (a == "pause" || a == "duraklat") pomoCmdPending = 2;
+    else if (a == "resume" || a == "devam") pomoCmdPending = 3;
+    else if (a == "break" || a == "dinlen") pomoCmdPending = 4;
+    else if (a == "reset" || a == "sifirla") pomoCmdPending = 5;
+    return "Pomodoro komutu uygulandi: " + a;
   }
 
   if (s == "/reset") { histClear(); sessionLog = ""; sessionTurns = 0; return "Gecici konusma gecmisi silindi."; }

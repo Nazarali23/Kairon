@@ -81,6 +81,37 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
 
   @override
   Widget build(BuildContext context) {
+    final service = context.watch<SupabaseService>();
+    final alert = service.consumeLatestAlert();
+    if (alert != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Color bg = const Color(0xFF00E5FF);
+        if (alert.kind == 'guard' || alert.kind == 'alarm') {
+          bg = Colors.redAccent;
+        } else if (alert.kind == 'posture') {
+          bg = Colors.deepOrangeAccent;
+        } else if (alert.kind == 'care' || alert.kind == 'pomodoro') {
+          bg = Colors.greenAccent;
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: bg,
+            duration: const Duration(seconds: 5),
+            behavior: SnackBarBehavior.floating,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(alert.title, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black)),
+                Text(alert.body, style: const TextStyle(color: Colors.black87, fontSize: 12)),
+              ],
+            ),
+          ),
+        );
+      });
+    }
+
     return Scaffold(
       body: IndexedStack(
         index: _currentIndex,

@@ -9,7 +9,10 @@
 #include "Audio.h"
 #include "Memory.h"
 #include "Brain.h"
+#include "Realtime.h"
 #include "Cloud.h"
+#include "Modes.h"
+#include "LocalApi.h"
 #include "Conversation.h"
 #include "Mic.h"
 #include "Console.h"
@@ -70,6 +73,7 @@ void setup() {
   
   if (!recBuf || !mp3Buf || !pcmA || !pcmB || !outBuf) Serial.println("PSRAM tamponlari ayrilamadi!");
   if (!LittleFS.begin(true)) Serial.println("LittleFS baslatilamadi");
+  loadHwConfigLocal();
 
 // --- Wİ-Fİ BAĞLANTI VE EKRAN BİLGİLENDİRME ---
   if (!wifiMgr.connectStation()) {
@@ -114,6 +118,10 @@ void setup() {
 
   memInitRAM();
   cloudPullAll();
+  notifyModesChanged();
+  if (!wifiMgr.inAP && WiFi.status() == WL_CONNECTED) {
+    initLocalApiServer();
+  }
 
   robotPairedFlag = (robotOwnerId.length() > 0);
   if (!robotPairedFlag) {
@@ -155,11 +163,13 @@ void loop() {
     return;
   }
 
+  wifiMgr.handleClient();                // Yerel LAN API her durumda aninda yanit verir (<15ms)
   handleSerial();
   wifiMgr.watchdog();                    // baglanti koparsa yeniden baglan
+  modesTick();                           // Akilli modlar (Odak/Pomodoro+Postur, Bekci, Care, Sleep)
 
 #if USE_SONAR
-  // Konusma sonrasi 10sn gecinse sonari kapat
+  // Konusma sonrasi 10sn gecinse sonari kapat (odak/bekci/care modu kapaliysa)
   if (sonarConvUntilMs != 0 && millis() > sonarConvUntilMs) {
     sonar.setEnabled(false);
     sonarConvUntilMs = 0;
@@ -170,6 +180,25 @@ void loop() {
   if (!powerOn) {
     delay(50);
     return;
+  }
+
+  if (appAskReady && state == IDLE) {
+    String askText = String(appAskBuf);
+    appAskReady = false;
+    askText.trim();
+    if (askText.startsWith("/")) {
+      String out = runConsoleCommand(askText);
+      if (out.length()) {
+        JsonDocument rd;
+        rd["q"] = askText;
+        rd["a"] = out;
+        rd["seq"] = (uint32_t)(++aiReplySeq);
+        String rp; serializeJson(rd, rp);
+        realtimeBroadcastEvent("ai_reply", rp);
+      }
+    } else if (askText.length() > 0) {
+      askAndSpeak(askText);
+    }
   }
 
   if (appSayReady && state == IDLE) {

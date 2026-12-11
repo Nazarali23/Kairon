@@ -149,13 +149,19 @@ class _InboxScreenState extends State<InboxScreen> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: Colors.blueAccent.withAlpha(30),
+                    color: (item.source == 'robot' ? Colors.orangeAccent : Colors.blueAccent).withAlpha(30),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.blueAccent.withAlpha(80)),
+                    border: Border.all(
+                      color: (item.source == 'robot' ? Colors.orangeAccent : Colors.blueAccent).withAlpha(80),
+                    ),
                   ),
-                  child: const Text(
-                    'PC Ajanı',
-                    style: TextStyle(fontSize: 11, color: Colors.blueAccent, fontWeight: FontWeight.bold),
+                  child: Text(
+                    item.source == 'robot' ? 'Kairon Robot' : 'PC Ajanı',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: item.source == 'robot' ? Colors.orangeAccent : Colors.blueAccent,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ],

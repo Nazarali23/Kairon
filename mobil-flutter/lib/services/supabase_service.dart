@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/robot_state_model.dart';
@@ -7,12 +10,39 @@ import '../models/inbox_item_model.dart';
 import '../models/sensor_log_model.dart';
 import '../core/config.dart';
 
+class LiveAlertEvent {
+  final String title;
+  final String body;
+  final String kind; // guard | alarm | posture | care | pomodoro
+  final DateTime at;
+
+  LiveAlertEvent({
+    required this.title,
+    required this.body,
+    required this.kind,
+    DateTime? at,
+  }) : at = at ?? DateTime.now();
+}
+
 class SupabaseService extends ChangeNotifier {
   RobotStateModel? _robotState;
   bool _isPcOnline = false;
   bool _isLoading = false;
   String? _errorMessage;
-  Timer? _pollingTimer;
+  Timer? _safetyTimer;
+  Timer? _localCountdownTimer;
+
+  RealtimeChannel? _liveChannel;
+  RealtimeChannel? _dbChannel;
+  bool _realtimeJoined = false;
+  String _robotLanIp = '';
+  String _pcLanHost = '';
+
+  String _lastAiQuestion = '';
+  String _lastAiReply = '';
+  bool _isAiWaiting = false;
+
+  final List<LiveAlertEvent> _pendingAlerts = [];
 
   List<ReminderModel> _reminders = [];
   bool _isRemindersLoading = false;
@@ -27,6 +57,13 @@ class SupabaseService extends ChangeNotifier {
   bool get isPcOnline => _isPcOnline;
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
+  bool get isRealtimeConnected => _realtimeJoined;
+  bool get isLanConnected => _robotLanIp.isNotEmpty;
+  String get robotLanIp => _robotLanIp;
+
+  String get lastAiQuestion => _lastAiQuestion;
+  String get lastAiReply => _lastAiReply;
+  bool get isAiWaiting => _isAiWaiting;
 
   List<ReminderModel> get reminders => _reminders;
   bool get isRemindersLoading => _isRemindersLoading;
@@ -37,8 +74,21 @@ class SupabaseService extends ChangeNotifier {
   List<SensorLogModel> get sensorLogs => _sensorLogs;
   bool get isSensorLogsLoading => _isSensorLogsLoading;
 
+  LiveAlertEvent? consumeLatestAlert() {
+    if (_pendingAlerts.isEmpty) return null;
+    return _pendingAlerts.removeAt(0);
+  }
+
   SupabaseService() {
     init();
+  }
+
+  String _nextOpId() => 'mob_${DateTime.now().microsecondsSinceEpoch}';
+
+  int _nextVersion() {
+    final nowSec = (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 2000000000;
+    final cur = _robotState?.configVersion ?? 0;
+    return nowSec > cur ? nowSec : cur + 1;
   }
 
   Future<void> init() async {
@@ -52,34 +102,282 @@ class SupabaseService extends ChangeNotifier {
     notifyListeners();
 
     try {
-      await fetchRobotState();
-      await fetchPcState();
-      await fetchReminders();
-      await fetchInbox();
-      await fetchSensorLogs();
+      await Future.wait([
+        fetchRobotState(),
+        fetchPcState(),
+        fetchReminders(),
+        fetchInbox(),
+        fetchSensorLogs(),
+      ]);
 
-      // Periyodik kontrol (10 saniye)
-      _pollingTimer?.cancel();
-      _pollingTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-        fetchRobotState();
-        fetchPcState();
+      _setupRealtimeChannels();
+
+      // Eger robot LAN IP zaten belliyse canli durumu aninda cek
+      unawaited(_pollLanStateOnce());
+
+      // Yerel Pomodoro sayac akiciligi (her 1 sn ekrani yumusak gunceller)
+      _localCountdownTimer?.cancel();
+      _localCountdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        final st = _robotState;
+        if (st != null && st.isModeActive('focus') && st.pomodoroPhase > 0 && !st.pomodoroPaused && st.pomodoroRemSec > 0) {
+          _robotState = st.copyWith(pomodoroRemSec: st.pomodoroRemSec - 1);
+          notifyListeners();
+        }
       });
 
-      // Supabase Realtime aboneliği (robot_state)
-      Supabase.instance.client
-          .from('robot_state')
-          .stream(primaryKey: ['id'])
-          .eq('id', 1)
-          .listen((data) {
-            if (data.isNotEmpty) {
-              _robotState = RobotStateModel.fromJson(data.first);
-              notifyListeners();
-            }
-          });
+      // Yalnizca cok seyrek (45 sn) guvenlik kontrolu + online durumu tazeleme (sürekli DB yuku yok)
+      _safetyTimer?.cancel();
+      _safetyTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+        if (!_realtimeJoined) {
+          fetchRobotState();
+          fetchPcState();
+        } else {
+          // Realtime canliysa bile UI'daki isOnline suresi tazelensin & LAN'i dogrula
+          unawaited(_pollLanStateOnce());
+          notifyListeners();
+        }
+      });
     } catch (e) {
       _errorMessage = e.toString();
     } finally {
       _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  void _setupRealtimeChannels() {
+    final client = Supabase.instance.client;
+
+    _liveChannel?.unsubscribe();
+    _liveChannel = client.channel(
+      'kairon_live',
+      opts: const RealtimeChannelConfig(self: false),
+    );
+
+    _liveChannel!
+        .onBroadcast(
+          event: 'robot_state_live',
+          callback: (payload) {
+            final ip = payload['ip']?.toString() ?? '';
+            if (ip.isNotEmpty && ip != '0.0.0.0') _robotLanIp = ip;
+            if (_robotState != null) {
+              _robotState = RobotStateModel.fromJson(payload, prev: _robotState);
+              notifyListeners();
+            }
+          },
+        )
+        .onBroadcast(
+          event: 'ai_reply',
+          callback: (payload) {
+            final q = payload['q']?.toString() ?? '';
+            final a = payload['a']?.toString() ?? '';
+            if (q.isNotEmpty) _lastAiQuestion = q;
+            if (a.isNotEmpty) _lastAiReply = a;
+            _isAiWaiting = false;
+            notifyListeners();
+          },
+        )
+        .onBroadcast(
+          event: 'console_out',
+          callback: (payload) {
+            final out = payload['console_output']?.toString() ?? '';
+            if (out.isNotEmpty && _robotState != null) {
+              _robotState = _robotState!.copyWith(consoleOutput: out);
+              notifyListeners();
+            }
+          },
+        )
+        .onBroadcast(
+          event: 'guard_alert',
+          callback: (payload) {
+            final msg = payload['msg']?.toString() ?? 'Bekçi modunda hareket algılandı!';
+            _pendingAlerts.add(LiveAlertEvent(
+              title: 'Bekçi Güvenlik Alarmı!',
+              body: msg,
+              kind: 'guard',
+            ));
+            notifyListeners();
+            fetchSensorLogs();
+            fetchInbox();
+          },
+        )
+        .onBroadcast(
+          event: 'posture_warn',
+          callback: (payload) {
+            final bad = payload['bad'] == true;
+            final cm = (payload['human_cm'] as num?)?.toInt();
+            if (_robotState != null) {
+              _robotState = _robotState!.copyWith(postureBad: bad, humanCm: cm);
+            }
+            if (bad) {
+              _pendingAlerts.add(LiveAlertEvent(
+                title: 'Postür Uyarısı',
+                body: 'Kullanıcı ekrana çok yaklaştı (${cm ?? "<35"} cm). Robot uyarıyor!',
+                kind: 'posture',
+              ));
+            }
+            notifyListeners();
+          },
+        )
+        .onBroadcast(
+          event: 'pomodoro_done',
+          callback: (payload) {
+            if (_robotState != null) {
+              _robotState = _robotState!.copyWith(
+                pomodoroPhase: 2,
+                pomodoroRemSec: _robotState!.pomodoroBreakMin * 60,
+                postureBad: false,
+              );
+            }
+            _pendingAlerts.add(LiveAlertEvent(
+              title: 'Pomodoro Tamamlandı!',
+              body: payload['msg']?.toString() ?? 'Çalışma bitti, dinlenme moduna geçildi.',
+              kind: 'pomodoro',
+            ));
+            notifyListeners();
+          },
+        )
+        .onBroadcast(
+          event: 'care_alert',
+          callback: (payload) {
+            _pendingAlerts.add(LiveAlertEvent(
+              title: 'Sağlık & Refakatçi',
+              body: payload['msg']?.toString() ?? 'Su içme ve esneme molası zamanı!',
+              kind: 'care',
+            ));
+            notifyListeners();
+            fetchInbox();
+          },
+        )
+        .onBroadcast(
+          event: 'alarm_fired',
+          callback: (payload) {
+            final text = payload['text']?.toString() ?? 'Hatırlatıcı zamanı geldi!';
+            _pendingAlerts.add(LiveAlertEvent(
+              title: 'Alarm Çaldı!',
+              body: text,
+              kind: 'alarm',
+            ));
+            notifyListeners();
+            fetchReminders();
+          },
+        )
+        .onBroadcast(
+          event: 'pc_hello',
+          callback: (payload) {
+            final ip = payload['ip']?.toString() ?? '';
+            final port = (payload['port'] as num?)?.toInt() ?? 8765;
+            if (ip.isNotEmpty) {
+              _pcLanHost = '$ip:$port';
+              _isPcOnline = true;
+              notifyListeners();
+            }
+          },
+        )
+        .subscribe((status, [error]) {
+      _realtimeJoined = (status == RealtimeSubscribeStatus.subscribed);
+      if (_realtimeJoined) {
+        _liveChannel?.sendBroadcastMessage(event: 'who_is_there', payload: {});
+      }
+      notifyListeners();
+    });
+
+    _dbChannel?.unsubscribe();
+    _dbChannel = client.channel('db_watch_mobile');
+    _dbChannel!
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'robot_state',
+          callback: (payload) {
+            final rec = payload.newRecord;
+            if (rec.isNotEmpty && (rec['id'] == 1 || rec['id'] == null)) {
+              _robotState = RobotStateModel.fromJson(rec, prev: _robotState);
+              final ip = _robotState?.localIp ?? '';
+              if (ip.isNotEmpty) _robotLanIp = ip;
+              notifyListeners();
+            }
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'followups',
+          callback: (_) => fetchReminders(),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'app_inbox',
+          callback: (_) => fetchInbox(),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'sensor_logs',
+          callback: (_) => fetchSensorLogs(),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'pc_agent_state',
+          callback: (payload) {
+            final rec = payload.newRecord;
+            if (rec.isNotEmpty) {
+              _isPcOnline = rec['online'] == true;
+              notifyListeners();
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  Future<Map<String, dynamic>?> _lanHttp(String method, String path, {Map<String, dynamic>? body}) async {
+    if (kIsWeb) return null;
+    final candidates = <String>[
+      if (_robotLanIp.isNotEmpty) _robotLanIp,
+      'kairon.local',
+    ];
+    for (final host in candidates) {
+      final client = HttpClient();
+      client.connectionTimeout = const Duration(milliseconds: 650);
+      try {
+        final uri = Uri.parse('http://$host$path');
+        final req = method == 'POST' ? await client.postUrl(uri) : await client.getUrl(uri);
+        if (body != null) {
+          req.headers.set('Content-Type', 'application/json; charset=utf-8');
+          req.add(utf8.encode(jsonEncode(body)));
+        }
+        final resp = await req.close().timeout(const Duration(milliseconds: 900));
+        final text = await resp.transform(utf8.decoder).join();
+        if (resp.statusCode >= 200 && resp.statusCode < 300) {
+          final parsed = jsonDecode(text);
+          if (parsed is Map<String, dynamic>) {
+            final ip = parsed['ip']?.toString() ?? '';
+            if (ip.isNotEmpty && ip != '0.0.0.0') _robotLanIp = ip;
+            return parsed;
+          }
+        }
+      } catch (_) {
+        // LAN disi veya farkli Wi-Fi: sessizce Bulut/Realtime'a gec
+      } finally {
+        client.close(force: true);
+      }
+    }
+    return null;
+  }
+
+  Future<void> _pollLanStateOnce() async {
+    final res = await _lanHttp('GET', '/api/state');
+    if (res != null && _robotState != null) {
+      _robotState = RobotStateModel.fromJson(res, prev: _robotState);
+      final a = res['last_ai_a']?.toString() ?? '';
+      final q = res['last_ai_q']?.toString() ?? '';
+      if (a.isNotEmpty && _isAiWaiting && a != _lastAiReply) {
+        _lastAiQuestion = q;
+        _lastAiReply = a;
+        _isAiWaiting = false;
+      }
       notifyListeners();
     }
   }
@@ -94,7 +392,8 @@ class SupabaseService extends ChangeNotifier {
           .maybeSingle();
 
       if (res != null) {
-        _robotState = RobotStateModel.fromJson(res);
+        _robotState = RobotStateModel.fromJson(res, prev: _robotState);
+        if (_robotState!.localIp.isNotEmpty) _robotLanIp = _robotState!.localIp;
         _errorMessage = null;
         notifyListeners();
       }
@@ -127,40 +426,155 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
-  /// Robot Çalışma Modları (Çoklu Mod Bitmask: 64: bayrak, 1: normal, 2: focus, 4: sleep, 8: guard, 16: care, 32: office)
-  Future<bool> setModes(List<String> modes) async {
+  /// Tum ayar degisiklikleri icin ortak Anlik + Cakismasiz Motor (LAN + Realtime Broadcast + DB)
+  Future<bool> _pushConfigUpdate({
+    List<String>? modes,
+    bool? micEnabled,
+    bool? speakerEnabled,
+    bool? servoEnabled,
+    int? volume,
+    int? screenBrightness,
+    String? styleMode,
+    int? pomodoroWorkMin,
+    int? pomodoroBreakMin,
+    int? careIntervalMin,
+    String? pomodoroCmd,
+    bool? recalibrateSonar,
+    bool persistToDb = true,
+  }) async {
     if (!AppConfig.isConfigured || _robotState == null) return false;
 
-    final cleanModes = modes.toSet();
-    if (cleanModes.isEmpty) {
-      cleanModes.add('normal');
+    final cur = _robotState!;
+    final newModes = modes ?? cur.activeModesList;
+    final cleanModes = newModes.toSet();
+    if (cleanModes.isEmpty) cleanModes.add('normal');
+
+    final newMic = micEnabled ?? cur.micEnabled;
+    final newSpk = speakerEnabled ?? cur.speakerEnabled;
+    final newSrv = servoEnabled ?? cur.servoEnabled;
+    final newVol = (volume ?? cur.volume).clamp(0, 100);
+    final newBright = (screenBrightness ?? cur.screenBrightness).clamp(0, 100);
+    final newStyle = styleMode ?? cur.styleMode;
+    final newPomoW = (pomodoroWorkMin ?? cur.pomodoroWorkMin).clamp(1, 60);
+    final newPomoB = (pomodoroBreakMin ?? cur.pomodoroBreakMin).clamp(1, 30);
+    final newCare = (careIntervalMin ?? cur.careIntervalMin).clamp(5, 180);
+    final nextVer = _nextVersion();
+    final opId = _nextOpId();
+
+    final encodedModeInt = RobotStateModel.encodeActiveModeInt(
+      modes: cleanModes.toList(),
+      micEnabled: newMic,
+      speakerEnabled: newSpk,
+      servoEnabled: newSrv,
+      pomodoroWorkMin: newPomoW,
+      pomodoroBreakMin: newPomoB,
+    );
+
+    const stylesList = ['komik', 'ciddi', 'zeki', 'soguk', 'sevimli', 'otomatik'];
+    final styleIdx = stylesList.indexOf(newStyle.toLowerCase());
+    final styleInt = styleIdx >= 0 ? styleIdx : 5;
+
+    // 1. Optimistik anlik UI guncellemesi (0ms tepki)
+    int nextPhase = cur.pomodoroPhase;
+    int nextRem = cur.pomodoroRemSec;
+    bool nextPaused = cur.pomodoroPaused;
+    if (pomodoroCmd == 'start') {
+      nextPhase = 1;
+      nextPaused = false;
+      nextRem = newPomoW * 60;
+    } else if (pomodoroCmd == 'pause') {
+      nextPaused = true;
+    } else if (pomodoroCmd == 'resume') {
+      nextPaused = false;
+    } else if (pomodoroCmd == 'break') {
+      nextPhase = 2;
+      nextPaused = false;
+      nextRem = newPomoB * 60;
+    } else if (pomodoroCmd == 'reset') {
+      nextPhase = cleanModes.contains('focus') ? 1 : 0;
+      nextPaused = false;
+      nextRem = newPomoW * 60;
+    } else if (modes != null) {
+      if (cleanModes.contains('focus') && !cur.isModeActive('focus')) {
+        nextPhase = 1;
+        nextPaused = false;
+        nextRem = newPomoW * 60;
+      } else if (!cleanModes.contains('focus')) {
+        nextPhase = 0;
+        nextPaused = false;
+      }
     }
 
-    int modeInt = 64; // Coklu mod bayragi
-    if (cleanModes.contains('normal')) modeInt |= 1;
-    if (cleanModes.contains('focus')) modeInt |= 2;
-    if (cleanModes.contains('sleep')) modeInt |= 4;
-    if (cleanModes.contains('guard')) modeInt |= 8;
-    if (cleanModes.contains('care')) modeInt |= 16;
-    if (cleanModes.contains('office')) modeInt |= 32;
+    _robotState = cur.copyWith(
+      configVersion: nextVer,
+      activeMode: cleanModes.join(','),
+      micEnabled: newMic,
+      speakerEnabled: newSpk,
+      servoEnabled: newSrv,
+      volume: newVol,
+      screenBrightness: newBright,
+      styleMode: newStyle,
+      pomodoroWorkMin: newPomoW,
+      pomodoroBreakMin: newPomoB,
+      pomodoroPhase: nextPhase,
+      pomodoroRemSec: nextRem,
+      pomodoroPaused: nextPaused,
+      careIntervalMin: newCare,
+    );
+    notifyListeners();
 
-    try {
-      await Supabase.instance.client.from('robot_state').update({
-        'active_mode': modeInt,
-        'config_version': _robotState!.configVersion + 1,
-      }).eq('id', 1);
+    final livePayload = <String, dynamic>{
+      'op_id': opId,
+      'config_version': nextVer,
+      'active_mode': encodedModeInt,
+      'modes': cleanModes.join(','),
+      'mic_enabled': newMic,
+      'speaker_enabled': newSpk,
+      'servo_enabled': newSrv,
+      'volume': newVol,
+      'screen_brightness': newBright,
+      'style_mode': styleInt,
+      'pomodoro_work_min': newPomoW,
+      'pomodoro_break_min': newPomoB,
+      'care_interval_min': newCare,
+      if (pomodoroCmd != null) 'pomodoro_cmd': pomodoroCmd,
+      if (recalibrateSonar == true) 'recalibrate_sonar': true,
+    };
 
-      await fetchRobotState();
-      return true;
-    } catch (e) {
-      _errorMessage = e.toString();
-      debugPrint('setModes error: $e');
-      notifyListeners();
-      return false;
+    // 2. Paralel: LAN HTTP (<15ms) + Supabase Realtime Broadcast (~150ms)
+    unawaited(_lanHttp('POST', '/api/config', body: livePayload).then((res) {
+      if (res != null) {
+        _robotState = RobotStateModel.fromJson(res, prev: _robotState);
+        notifyListeners();
+      }
+    }));
+
+    if (_liveChannel != null) {
+      unawaited(_liveChannel!.sendBroadcastMessage(event: 'cfg', payload: livePayload));
     }
+
+    // 3. Kalicilik icin DB yazimi (yalnizca guvenli mevcut kolonlar = hata riski sifir)
+    if (persistToDb) {
+      try {
+        await Supabase.instance.client.from('robot_state').update({
+          'active_mode': encodedModeInt,
+          'style_mode': styleInt,
+          'volume': newVol,
+          'screen_brightness': newBright,
+          'config_version': nextVer,
+        }).eq('id', 1);
+      } catch (e) {
+        _errorMessage = e.toString();
+        debugPrint('DB persist warning: $e');
+      }
+    }
+    return true;
   }
 
-  /// Belirli bir modu açıp kapatır (çoklu mod)
+  /// Robot Calisma Modlari (Coklu Mod)
+  Future<bool> setModes(List<String> modes) => _pushConfigUpdate(modes: modes);
+
+  /// Belirli bir modu aninda acip kapatir
   Future<bool> toggleMode(String mode) async {
     if (_robotState == null) return false;
     final currentList = List<String>.from(_robotState!.activeModesList);
@@ -175,61 +589,65 @@ class SupabaseService extends ChangeNotifier {
     return setModes(currentList);
   }
 
-  /// Tekil mod ayarı (eski geriye uyumluluk)
-  Future<bool> setMode(String newMode) async {
-    return setModes([newMode]);
+  Future<bool> setMode(String newMode) => setModes([newMode]);
+
+  Future<bool> setHardwareSettings({
+    bool? micEnabled,
+    bool? speakerEnabled,
+    bool? servoEnabled,
+  }) {
+    return _pushConfigUpdate(
+      micEnabled: micEnabled,
+      speakerEnabled: speakerEnabled,
+      servoEnabled: servoEnabled,
+    );
   }
 
-  /// Robot Kişilik / Karakter Tarzı Ayarı (0: komik, 1: ciddi, 2: zeki, 3: soguk, 4: sevimli, 5: otomatik)
-  Future<bool> setStyleMode(String style) async {
-    if (!AppConfig.isConfigured || _robotState == null) return false;
-    try {
-      const styles = ['komik', 'ciddi', 'zeki', 'soguk', 'sevimli', 'otomatik'];
-      final idx = styles.indexOf(style.toLowerCase());
-      final intVal = idx >= 0 ? idx : 5;
-
-      await Supabase.instance.client.from('robot_state').update({
-        'style_mode': intVal,
-        'config_version': _robotState!.configVersion + 1,
-      }).eq('id', 1);
-
-      await fetchRobotState();
-      return true;
-    } catch (e) {
-      _errorMessage = e.toString();
-      notifyListeners();
-      return false;
-    }
+  Future<bool> setPomodoroSettings({
+    int? workMin,
+    int? breakMin,
+    String? command,
+  }) {
+    return _pushConfigUpdate(
+      pomodoroWorkMin: workMin,
+      pomodoroBreakMin: breakMin,
+      pomodoroCmd: command,
+      persistToDb: command == null,
+    );
   }
 
-  /// Ekran Parlaklığı Ayarı (0 - 100)
-  Future<bool> setScreenBrightness(int brightness) async {
-    if (!AppConfig.isConfigured || _robotState == null) return false;
-    try {
-      await Supabase.instance.client.from('robot_state').update({
-        'screen_brightness': brightness.clamp(0, 100),
-        'config_version': _robotState!.configVersion + 1,
-      }).eq('id', 1);
+  Future<bool> setCareInterval(int minutes) => _pushConfigUpdate(careIntervalMin: minutes, persistToDb: false);
 
-      await fetchRobotState();
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
+  Future<bool> recalibrateSonar() => _pushConfigUpdate(recalibrateSonar: true, persistToDb: false);
 
-  /// Kairon IDE Konsol Komutu Gönder (Geçici terminal, DB şişirmez)
+  Future<bool> setStyleMode(String style) => _pushConfigUpdate(styleMode: style);
+
+  Future<bool> setScreenBrightness(int brightness) => _pushConfigUpdate(screenBrightness: brightness);
+
+  Future<bool> setVolume(int volume) => _pushConfigUpdate(volume: volume);
+
+  /// Kairon IDE Konsol Komutu Gonder (LAN + Realtime + DB Yedek)
   Future<bool> executeConsoleCommand(String command) async {
     if (!AppConfig.isConfigured || _robotState == null) return false;
     final cmd = command.trim();
     if (cmd.isEmpty) return false;
+    final opId = _nextOpId();
 
+    // 1. LAN uzerinden aninda calistir
+    final lanRes = await _lanHttp('POST', '/api/console', body: {'cmd': cmd, 'op_id': opId});
+    if (lanRes != null && lanRes['ok'] == true) {
+      final out = lanRes['output']?.toString() ?? '';
+      _robotState = _robotState!.copyWith(consoleOutput: out);
+      notifyListeners();
+      return true;
+    }
+
+    // 2. Realtime Broadcast + DB yedek
+    if (_liveChannel != null) {
+      unawaited(_liveChannel!.sendBroadcastMessage(event: 'console', payload: {'cmd': cmd, 'op_id': opId}));
+    }
     try {
-      await Supabase.instance.client.from('robot_state').update({
-        'console_cmd': cmd,
-      }).eq('id', 1);
-
-      await fetchRobotState();
+      await Supabase.instance.client.from('robot_state').update({'console_cmd': cmd}).eq('id', 1);
       return true;
     } catch (e) {
       _errorMessage = e.toString();
@@ -238,24 +656,52 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
-  /// PC Ajanına Doğrudan Otonom Görev İlet (/ajan-yap)
+  /// PC Ajanina Dogrudan Otonom Gorev Ilet (/ajan-yap)
   Future<bool> sendPcCommand(String utterance) async {
     if (!AppConfig.isConfigured) return false;
-    try {
-      final user = Supabase.instance.client.auth.currentUser;
-      final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final nonce = 'mob_${DateTime.now().microsecondsSinceEpoch}';
+    final cleanUtt = utterance.trim();
+    if (cleanUtt.isEmpty) return false;
+    final user = Supabase.instance.client.auth.currentUser;
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final nonce = 'mob_${DateTime.now().microsecondsSinceEpoch}';
 
+    // 1. Eger PC LAN adresi biliniyorsa dogrudan HTTP ile gonder (<15ms)
+    if (!kIsWeb && _pcLanHost.isNotEmpty) {
+      final cl = HttpClient();
+      cl.connectionTimeout = const Duration(milliseconds: 650);
+      try {
+        final req = await cl.postUrl(Uri.parse('http://$_pcLanHost/api/command'));
+        req.headers.set('Content-Type', 'application/json; charset=utf-8');
+        req.add(utf8.encode(jsonEncode({
+          'kind': 'task',
+          'utterance': cleanUtt,
+          'nonce': nonce,
+          'ts': nowSec,
+          'sig': 'mobile',
+          if (user != null) 'user_id': user.id,
+          if (user != null) 'owner_id': user.id,
+        })));
+        final resp = await req.close().timeout(const Duration(milliseconds: 900));
+        if (resp.statusCode >= 200 && resp.statusCode < 300) {
+          return true;
+        }
+      } catch (_) {
+      } finally {
+        cl.close(force: true);
+      }
+    }
+
+    // 2. Supabase (PC ajani Realtime WebSocket ile aninda alir)
+    try {
       final payload = {
         'kind': 'task',
-        'utterance': utterance.trim(),
+        'utterance': cleanUtt,
         'nonce': nonce,
         'ts': nowSec,
         'sig': 'mobile',
         'status': 'pending',
         if (user != null) 'user_id': user.id,
       };
-
       await Supabase.instance.client.from('pc_commands').insert(payload);
       return true;
     } catch (e) {
@@ -264,7 +710,7 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
-  /// Konsol Çıktısını Temizle
+  /// Konsol Ciktisini Temizle
   Future<bool> clearConsoleOutput() async {
     if (!AppConfig.isConfigured) return false;
     try {
@@ -272,45 +718,56 @@ class SupabaseService extends ChangeNotifier {
         'console_cmd': '',
         'console_output': '',
       }).eq('id', 1);
-
-      await fetchRobotState();
+      if (_robotState != null) {
+        _robotState = _robotState!.copyWith(consoleOutput: '');
+        notifyListeners();
+      }
       return true;
     } catch (e) {
       return false;
     }
   }
 
+  /// Eski pending_say kutusu: Artık metni dogrudan Yapay Zeka / Komut motoruna (Serial gibi) gonderir
   Future<bool> sendPendingSay(String text) async {
     if (!AppConfig.isConfigured) return false;
-    // Kısıt: En fazla 250 karakter, emoji ve markdown olmadan
-    final cleanText = text.replaceAll(RegExp(r'[^\w\s\.,!?üğışöçÜĞİŞÖÇ]'), '').trim();
+    final cleanText = text.replaceAll(RegExp(r'[\x00-\x1F]'), ' ').trim();
+    if (cleanText.isEmpty) return false;
     final finalText = cleanText.length > 250 ? cleanText.substring(0, 250) : cleanText;
+    final opId = _nextOpId();
 
+    _lastAiQuestion = finalText;
+    _lastAiReply = '';
+    _isAiWaiting = true;
+    notifyListeners();
+
+    // 1. LAN uzerinden direkt /api/ask dene
+    final lanRes = await _lanHttp('POST', '/api/ask', body: {'text': finalText, 'op_id': opId});
+    final lanOk = lanRes != null && lanRes['ok'] == true;
+
+    // 2. Supabase Realtime Broadcast (anlik)
+    if (_liveChannel != null) {
+      unawaited(_liveChannel!.sendBroadcastMessage(
+        event: 'ask',
+        payload: {'text': finalText, 'op_id': opId},
+      ));
+    }
+
+    if (lanOk) {
+      // LAN uzerinden teslim edildi; DB'ye yazip robotu tekrar yormaya gerek yok
+      return true;
+    }
+
+    // 3. Yedek: DB pending_say uzerinden __ASK__| prefixiyle ilet (tekrar etmez, YZ cevaplar)
     try {
       await Supabase.instance.client.from('robot_state').update({
-        'pending_say': finalText,
+        'pending_say': '__ASK__|$opId|$finalText',
       }).eq('id', 1);
-
-      await fetchRobotState();
       return true;
     } catch (e) {
+      _isAiWaiting = false;
       _errorMessage = e.toString();
       notifyListeners();
-      return false;
-    }
-  }
-
-  Future<bool> setVolume(int volume) async {
-    if (!AppConfig.isConfigured || _robotState == null) return false;
-    try {
-      await Supabase.instance.client.from('robot_state').update({
-        'volume': volume.clamp(0, 100),
-        'config_version': _robotState!.configVersion + 1,
-      }).eq('id', 1);
-
-      await fetchRobotState();
-      return true;
-    } catch (e) {
       return false;
     }
   }
@@ -329,7 +786,7 @@ class SupabaseService extends ChangeNotifier {
         query = query.or('user_id.eq.${user.id},user_id.is.null');
       }
 
-      final res = await query.order('id', ascending: false).limit(20);
+      final res = await query.order('id', ascending: false).limit(30);
       _reminders = (res as List).map((row) => ReminderModel.fromJson(row)).toList();
     } catch (e) {
       debugPrint('Reminders fetch error: $e');
@@ -344,23 +801,9 @@ class SupabaseService extends ChangeNotifier {
     try {
       final user = Supabase.instance.client.auth.currentUser;
 
-      // PostgreSQL followups tablosunda id auto-increment olmadığı için max id + 1 atanır
-      int newId = 1;
-      try {
-        final maxRow = await Supabase.instance.client
-            .from('followups')
-            .select('id')
-            .order('id', ascending: false)
-            .limit(1)
-            .maybeSingle();
-        if (maxRow != null && maxRow['id'] != null) {
-          newId = (maxRow['id'] as int) + 1;
-        } else {
-          newId = (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 100000;
-        }
-      } catch (_) {
-        newId = (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 100000;
-      }
+      // Cakismasiz 32-bit pozitif int ID uretimi (RLS altinda baska kullanicinin ID'si ile cakismaz)
+      final secPart = (DateTime.now().millisecondsSinceEpoch ~/ 100) % 90000000;
+      final newId = 100000 + secPart + Random().nextInt(99);
 
       final payload = {
         'id': newId,
@@ -374,11 +817,15 @@ class SupabaseService extends ChangeNotifier {
 
       await Supabase.instance.client.from('followups').insert(payload);
 
-      // Robotun yeni hatirlaticiyi hemen algilamasi icin config_version artir
+      // Robota yeni alarmi ANINDA senkronize etmesi icin LAN + Realtime Broadcast gonder
+      unawaited(_lanHttp('POST', '/api/reminders/sync'));
+      if (_liveChannel != null) {
+        unawaited(_liveChannel!.sendBroadcastMessage(event: 'reminders_changed', payload: {'id': newId}));
+      }
       if (_robotState != null) {
         try {
           await Supabase.instance.client.from('robot_state').update({
-            'config_version': _robotState!.configVersion + 1,
+            'config_version': _nextVersion(),
           }).eq('id', 1);
         } catch (_) {}
       }
@@ -401,6 +848,10 @@ class SupabaseService extends ChangeNotifier {
           .update({'asked': !currentAsked})
           .eq('id', id);
 
+      unawaited(_lanHttp('POST', '/api/reminders/sync'));
+      if (_liveChannel != null) {
+        unawaited(_liveChannel!.sendBroadcastMessage(event: 'reminders_changed', payload: {'id': id}));
+      }
       await fetchReminders();
       return true;
     } catch (e) {
@@ -413,14 +864,10 @@ class SupabaseService extends ChangeNotifier {
     try {
       await Supabase.instance.client.from('followups').delete().eq('id', id);
 
-      if (_robotState != null) {
-        try {
-          await Supabase.instance.client.from('robot_state').update({
-            'config_version': _robotState!.configVersion + 1,
-          }).eq('id', 1);
-        } catch (_) {}
+      unawaited(_lanHttp('POST', '/api/reminders/sync'));
+      if (_liveChannel != null) {
+        unawaited(_liveChannel!.sendBroadcastMessage(event: 'reminders_changed', payload: {'id': id}));
       }
-
       await fetchReminders();
       return true;
     } catch (e) {
@@ -430,7 +877,7 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
-  /// Siber Ofis & PC Ajanı Raporları / Özetleri (app_inbox)
+  /// Siber Ofis & PC Ajani Raporlari / Ozetleri (app_inbox)
   Future<void> fetchInbox() async {
     if (!AppConfig.isConfigured) return;
     _isInboxLoading = true;
@@ -491,7 +938,7 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
-  // ================= IOT TELEMETRİ & SENSÖR LOGLARI =================
+  // ================= IOT TELEMETRI & SENSOR LOGLARI =================
 
   Future<void> fetchSensorLogs() async {
     if (!AppConfig.isConfigured) return;
@@ -514,7 +961,6 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
-  /// Mikroişlemciler IoT sunumu ve test amaçlı gerçekçi 24 saatlik telemetri verisi üretir
   Future<bool> generateDemoSensorData() async {
     if (!AppConfig.isConfigured) return false;
     _isSensorLogsLoading = true;
@@ -525,7 +971,6 @@ class SupabaseService extends ChangeNotifier {
       final now = DateTime.now();
       final List<Map<String, dynamic>> demoRows = [];
 
-      // Son 12 saat için her 45 dakikada bir ölçüm simülasyonu
       final distances = [45.0, 42.0, 38.0, 32.0, 40.0, 29.0, 44.0, 48.0, 31.0, 42.0, 46.0, 39.0];
       for (int i = 0; i < distances.length; i++) {
         final dist = distances[i];
@@ -547,7 +992,6 @@ class SupabaseService extends ChangeNotifier {
         });
       }
 
-      // Ayrıca 1 adet bekçi modu alarmı ve 1 adet uyku hareketi ekle
       demoRows.add({
         'created_at': now.subtract(const Duration(hours: 4)).toIso8601String(),
         'active_mode': 'guard',
@@ -584,7 +1028,10 @@ class SupabaseService extends ChangeNotifier {
 
   @override
   void dispose() {
-    _pollingTimer?.cancel();
+    _safetyTimer?.cancel();
+    _localCountdownTimer?.cancel();
+    _liveChannel?.unsubscribe();
+    _dbChannel?.unsubscribe();
     super.dispose();
   }
 }

@@ -103,6 +103,91 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
 
+                // 1B. DONANIM MODUL ANAHTARLARI & CANLI BAGLANTI
+                Card(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Row(
+                              children: [
+                                Icon(Icons.memory, color: Color(0xFF00E5FF), size: 22),
+                                SizedBox(width: 8),
+                                Text('Donanım Modül Anahtarları', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: (service.isLanConnected ? Colors.greenAccent : (service.isRealtimeConnected ? const Color(0xFF00E5FF) : Colors.grey)).withAlpha(30),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                service.isLanConnected
+                                    ? 'LAN: ${service.robotLanIp}'
+                                    : (service.isRealtimeConnected ? 'Realtime WSS' : 'Yedek Bağlantı'),
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: service.isLanConnected ? Colors.greenAccent : (service.isRealtimeConnected ? const Color(0xFF00E5FF) : Colors.grey),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Robotun kafa motorlarını, mikrofonunu ve hoparlörünü tek dokunuşla ayrı ayrı açıp kapatın.',
+                          style: TextStyle(fontSize: 12, color: Colors.grey),
+                        ),
+                        const Divider(height: 20),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          secondary: Icon(Icons.precision_manufacturing, color: state.servoEnabled ? const Color(0xFF00E5FF) : Colors.grey),
+                          title: const Text('Servolar (Kafa Motorları)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                          subtitle: Text(
+                            state.servoEnabled ? 'Aktif — Pan/Tilt kafa hareketleri çalışıyor' : 'Kapalı — Motor PWM gücü kesildi (sessiz/tasarruf)',
+                            style: const TextStyle(fontSize: 11, color: Colors.grey),
+                          ),
+                          value: state.servoEnabled,
+                          activeColor: const Color(0xFF00E5FF),
+                          onChanged: (val) => service.setHardwareSettings(servoEnabled: val),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          secondary: Icon(state.micEnabled ? Icons.mic : Icons.mic_off, color: state.micEnabled ? Colors.greenAccent : Colors.redAccent),
+                          title: const Text('Mikrofon (Ses Dinleme)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                          subtitle: Text(
+                            state.micEnabled ? 'Aktif — Ortam sesi ve sesli komutlar dinleniyor' : 'Kapalı — Mikrofon dinleme ve STT devre dışı',
+                            style: const TextStyle(fontSize: 11, color: Colors.grey),
+                          ),
+                          value: state.micEnabled,
+                          activeColor: Colors.greenAccent,
+                          onChanged: (val) => service.setHardwareSettings(micEnabled: val),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          secondary: Icon(state.speakerEnabled ? Icons.volume_up : Icons.volume_off, color: state.speakerEnabled ? Colors.amberAccent : Colors.redAccent),
+                          title: const Text('Hoparlör (Ses Çıkışı)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                          subtitle: Text(
+                            state.speakerEnabled ? 'Aktif — Sesli yanıtlar ve alarmlar çalınır' : 'Kapalı — Robot sessizde (yanıtlar mobile yazılır)',
+                            style: const TextStyle(fontSize: 11, color: Colors.grey),
+                          ),
+                          value: state.speakerEnabled,
+                          activeColor: Colors.amberAccent,
+                          onChanged: (val) => service.setHardwareSettings(speakerEnabled: val),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
                 // 2. DONANIM VE SES KONTROLÜ
                 Card(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
