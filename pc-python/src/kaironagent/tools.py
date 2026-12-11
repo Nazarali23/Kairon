@@ -554,6 +554,131 @@ def tool_organize_files(pattern: str = "pdf", target_folder: str = "PDF_Belgeler
         }
 
 
+def _focus_slideshow_window() -> bool:
+    """PowerPoint aktif slayt gosterisi (screenClass) aciksa onu one getirir."""
+    if os.name != "nt":
+        return False
+    try:
+        import win32gui
+        import win32con
+
+        found_hwnd = []
+
+        def _cb(hwnd, _):
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            cls = win32gui.GetClassName(hwnd)
+            title = (win32gui.GetWindowText(hwnd) or "").lower()
+            if cls == "screenClass" or ("powerpoint" in title and ("slide show" in title or "slayt" in title)):
+                found_hwnd.append(hwnd)
+                return False
+            return True
+
+        try:
+            win32gui.EnumWindows(_cb, None)
+        except Exception:
+            pass
+
+        if found_hwnd:
+            fg = win32gui.GetForegroundWindow()
+            if fg != found_hwnd[0]:
+                win32gui.ShowWindow(found_hwnd[0], win32con.SW_SHOW)
+                win32gui.SetForegroundWindow(found_hwnd[0])
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _send_key_vk(vk_code: int) -> None:
+    """Windows sanal tus bas-birak (pynput + ctypes user32 yedekli)."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            user32.keybd_event(vk_code, 0, 0, 0)
+            user32.keybd_event(vk_code, 0, 0x0002, 0)
+            return
+        except Exception:
+            pass
+    from pynput.keyboard import Controller, Key
+    kb = Controller()
+    key_map = {
+        0x27: Key.right,
+        0x25: Key.left,
+        0x1B: Key.esc,
+        0x42: "b",
+    }
+    k = key_map.get(vk_code, Key.right)
+    kb.press(k)
+    kb.release(k)
+
+
+def _lock_windows_screen() -> bool:
+    """Windows oturum ekranini aninda kilitler."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    return bool(ctypes.windll.user32.LockWorkStation())
+
+
+def tool_presentation_control(action: str) -> Dict[str, Any]:
+    """Sunum kontrolu (sonraki/onceki slayt, durdur, siyah ekran) ve PC ekran kilitleme."""
+    act = (action or "").strip().lower()
+    alias = {
+        "next": "slide_next",
+        "sonraki": "slide_next",
+        "ileri": "slide_next",
+        "slide_next": "slide_next",
+        "prev": "slide_prev",
+        "previous": "slide_prev",
+        "onceki": "slide_prev",
+        "geri": "slide_prev",
+        "slide_prev": "slide_prev",
+        "stop": "presentation_stop",
+        "durdur": "presentation_stop",
+        "pause": "presentation_stop",
+        "presentation_stop": "presentation_stop",
+        "black": "presentation_black",
+        "siyah": "presentation_black",
+        "karart": "presentation_black",
+        "presentation_black": "presentation_black",
+        "lock": "lock_screen",
+        "kilitle": "lock_screen",
+        "kilit": "lock_screen",
+        "lock_screen": "lock_screen",
+    }
+    canonical = alias.get(act, act)
+    try:
+        if canonical == "slide_next":
+            _focus_slideshow_window()
+            _send_key_vk(0x27)  # VK_RIGHT
+            return {"status": "ok", "action": canonical, "message": "Sonraki slayta gecildi (Right)."}
+        elif canonical == "slide_prev":
+            _focus_slideshow_window()
+            _send_key_vk(0x25)  # VK_LEFT
+            return {"status": "ok", "action": canonical, "message": "Onceki slayta donuldu (Left)."}
+        elif canonical == "presentation_stop":
+            _focus_slideshow_window()
+            _send_key_vk(0x1B)  # VK_ESCAPE
+            return {"status": "ok", "action": canonical, "message": "Sunum durduruldu (ESC)."}
+        elif canonical == "presentation_black":
+            _focus_slideshow_window()
+            _send_key_vk(0x42)  # 'B' - Black screen pause
+            return {"status": "ok", "action": canonical, "message": "Sunum siyah ekrana alindi (B)."}
+        elif canonical == "lock_screen":
+            ok = _lock_windows_screen()
+            return {
+                "status": "ok" if ok else "error",
+                "action": canonical,
+                "message": "PC ekrani kilitlendi." if ok else "Ekran kilitleme desteklenmiyor."
+            }
+        else:
+            return {"status": "error", "message": f"Bilinmeyen sunum/gesture komutu: {action}"}
+    except Exception as e:
+        return {"status": "error", "message": f"Sunum komutu hatasi: {e}"}
+
+
 def tool_open_app(app_name: str) -> Dict[str, Any]:
     """Sistem uygulamalarini acar."""
     a = (app_name or "").lower().strip()
@@ -845,6 +970,23 @@ AGENT_TOOLS = [
                 "required": ["app_name"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "presentation_control",
+            "description": "PowerPoint veya acik sunumda sonraki/onceki slayta gecer, sunumu durdurur, siyah ekrana alir ya da PC ekranini kilitler.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "description": "Eylem: 'slide_next', 'slide_prev', 'presentation_stop', 'presentation_black', 'lock_screen'"
+                    }
+                },
+                "required": ["action"]
+            }
+        }
     }
 ]
 
@@ -925,5 +1067,9 @@ async def dispatch_tool(name: str, arguments: Dict[str, Any], config: Any = None
     elif name == "open_application":
         return tool_open_app(
             app_name=arguments.get("app_name", "")
+        )
+    elif name == "presentation_control":
+        return tool_presentation_control(
+            action=arguments.get("action", "slide_next")
         )
     return {"status": "error", "message": f"Bilinmeyen arac: {name}"}

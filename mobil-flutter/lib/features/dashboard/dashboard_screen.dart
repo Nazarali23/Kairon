@@ -166,7 +166,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   const SizedBox(height: 16),
 
                   // Aktif Çalışma Modları (Çoklu Mod)
-                  _buildActiveModesCard(state?.activeModesList ?? ['normal']),
+                  _buildActiveModesCard(
+                    state?.activeModesList ?? ['normal'],
+                    isPresActive: state?.isPresentationActive ?? false,
+                  ),
                   const SizedBox(height: 16),
 
                   // Robot Kişilik / Karakter Kartı
@@ -434,7 +437,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _buildActiveModesCard(List<String> activeModes) {
+  Widget _buildActiveModesCard(List<String> activeModes, {bool isPresActive = false}) {
     return Card(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: Padding(
@@ -469,18 +472,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: activeModes.map((mode) {
-                final title = RobotModes.titles[mode] ?? mode;
-                final color = RobotModes.colors[mode] ?? Colors.cyan;
-                final icon = RobotModes.icons[mode] ?? Icons.settings;
+              children: [
+                ...activeModes.map((mode) {
+                  final title = RobotModes.titles[mode] ?? mode;
+                  final color = RobotModes.colors[mode] ?? Colors.cyan;
+                  final icon = RobotModes.icons[mode] ?? Icons.settings;
 
-                return Chip(
-                  avatar: Icon(icon, size: 16, color: color),
-                  label: Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color)),
-                  backgroundColor: color.withAlpha(30),
-                  side: BorderSide(color: color.withAlpha(80)),
-                );
-              }).toList(),
+                  return Chip(
+                    avatar: Icon(icon, size: 16, color: color),
+                    label: Text(title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: color)),
+                    backgroundColor: color.withAlpha(30),
+                    side: BorderSide(color: color.withAlpha(80)),
+                  );
+                }),
+                if (isPresActive)
+                  Chip(
+                    avatar: const Icon(Icons.present_to_all, size: 16, color: Color(0xFF00E5FF)),
+                    label: const Text(
+                      'Sunum (Air-Gesture)',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00E5FF)),
+                    ),
+                    backgroundColor: const Color(0xFF00E5FF).withAlpha(30),
+                    side: BorderSide(color: const Color(0xFF00E5FF).withAlpha(110)),
+                  ),
+              ],
             ),
           ],
         ),

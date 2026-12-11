@@ -157,6 +157,53 @@ String runConsoleCommand(String s) {
     else if (a == "reset" || a == "sifirla") pomoCmdPending = 5;
     return "Pomodoro komutu uygulandi: " + a;
   }
+  if (s.startsWith("/sunum") || s.startsWith("/pres")) {
+    int sp = s.indexOf(' ');
+    String a = (sp > 0) ? s.substring(sp + 1) : "";
+    a.trim(); a.toLowerCase();
+    if (a == "on" || a == "ac" || a == "1") {
+      if (!isModeActive("focus")) activeModesStr += (activeModesStr.length() ? ",focus" : "focus");
+      presentationMode = true;
+      notifyModesChanged();
+      saveHwConfigLocal();
+      return "Sunum Modu (Air-Gesture) ACIK. Pomodoro/postur kapatildi.";
+    }
+    if (a == "off" || a == "kapat" || a == "0") {
+      presentationMode = false;
+      notifyModesChanged();
+      saveHwConfigLocal();
+      return "Sunum Modu KAPALI.";
+    }
+    if (a == "swap") {
+      gestureSwapDir = !gestureSwapDir;
+      saveHwConfigLocal();
+      return String("Air-Gesture yonu: ") + (gestureSwapDir ? "SAG->SOL=Ileri (Ters)" : "SOL->SAG=Ileri (Normal)");
+    }
+    if (a.startsWith("hold ")) {
+      String h = a.substring(5); h.trim();
+      if (h == "lock" || h == "kilit") presentationHoldAction = 2;
+      else if (h == "black" || h == "siyah") presentationHoldAction = 1;
+      else presentationHoldAction = 0;
+      saveHwConfigLocal();
+      return "1 sn hold aksiyonu guncellendi.";
+    }
+    if (a.startsWith("test")) {
+      int code = 1, gt = 1, ch = 4;
+      if (a.indexOf("prev") >= 0 || a.indexOf("geri") >= 0) { code = 2; gt = 2; ch = 5; }
+      else if (a.indexOf("lock") >= 0 || a.indexOf("kilit") >= 0) { code = 5; gt = 3; ch = 6; }
+      else if (a.indexOf("black") >= 0 || a.indexOf("siyah") >= 0) { code = 4; gt = 3; ch = 6; }
+      else if (a.indexOf("stop") >= 0 || a.indexOf("dur") >= 0) { code = 3; gt = 3; ch = 6; }
+      gestureLastType = gt; gestureLastDeltaMs = (gt == 3) ? 1000 : 120;
+      gestureLastEventMs = millis(); gestureSeq++;
+      pendingGestureDtMs = (int)gestureLastDeltaMs;
+      pendingGestureCode = code; pendingGestureChime = ch;
+      if (cloudTask) xTaskNotifyGive(cloudTask);
+      return "Test gesture gonderildi (" + a + ").";
+    }
+    return String("Sunum Modu: ") + (isPresentationActive() ? "ACIK" : "KAPALI") +
+           " | Hold=" + String((int)presentationHoldAction) +
+           " | Swap=" + String(gestureSwapDir ? "EVET" : "HAYIR");
+  }
 
   if (s == "/rtos" || s == "/sys" || s == "/cpu") { return buildRtosReportText(); }
   if (s == "/reset") { histClear(); sessionLog = ""; sessionTurns = 0; return "Gecici konusma gecmisi silindi."; }

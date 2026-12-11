@@ -89,9 +89,13 @@ class KaironAgentApp:
             if ip:
                 self.robot_lan_ip = ip
         elif event == "pc_cmd":
-            utt = (payload.get("utterance") or "").strip()
-            if utt:
+            kind = str(payload.get("kind") or "").lower()
+            if kind == "gesture":
                 asyncio.create_task(self._handle_lan_command(payload))
+            else:
+                utt = (payload.get("utterance") or "").strip()
+                if utt:
+                    asyncio.create_task(self._handle_lan_command(payload))
         elif event == "who_is_there":
             await self.realtime.send_pc_hello()
 
@@ -103,6 +107,17 @@ class KaironAgentApp:
             if len(self._seen_lan_nonces) > 200:
                 self._seen_lan_nonces.clear()
             self._seen_lan_nonces.add(nonce)
+
+        if str(data.get("kind") or "").lower() == "gesture":
+            action = str(data.get("action") or "").strip()
+            dt_ms = data.get("delta_ms") or 0
+            res = await dispatch_tool("presentation_control", {"action": action}, config=self.config)
+            logger.info(f"[AIR-GESTURE ✓] {action} (dt={dt_ms} ms) -> {res.get('message')}")
+            return {
+                "ok": res.get("status") == "ok",
+                "action": action,
+                "message": res.get("message", ""),
+            }
 
         utt = str(data.get("utterance") or "").strip()
         if not utt:
@@ -417,6 +432,20 @@ class KaironAgentApp:
             target_fol = "downloads"
         elif any(w in u_lower for w in ["belge", "doküman", "dokuman", "document"]):
             target_fol = "documents"
+
+        # 0) Anlik Sunum / Ekran Kilidi Komutlari (fallback)
+        if any(w in u_lower for w in ["sonraki slayt", "slaytı geç", "slayti gec", "ileri slayt"]):
+            res = await dispatch_tool("presentation_control", {"action": "slide_next"}, config=self.config)
+            return res.get("message", "Sonraki slayta geçildi."), str(res)
+        if any(w in u_lower for w in ["önceki slayt", "onceki slayt", "geri slayt"]):
+            res = await dispatch_tool("presentation_control", {"action": "slide_prev"}, config=self.config)
+            return res.get("message", "Önceki slayta dönüldü."), str(res)
+        if any(w in u_lower for w in ["sunumu durdur", "slaytı durdur", "slayti durdur"]):
+            res = await dispatch_tool("presentation_control", {"action": "presentation_stop"}, config=self.config)
+            return res.get("message", "Sunum durduruldu."), str(res)
+        if any(w in u_lower for w in ["ekranı kilitle", "ekrani kilitle", "bilgisayarı kilitle", "bilgisayari kilitle"]):
+            res = await dispatch_tool("presentation_control", {"action": "lock_screen"}, config=self.config)
+            return res.get("message", "PC ekranı kilitlendi."), str(res)
 
         # 1) Ekran Görüntüsü / OCR Analizi / Telegram
         if any(w in u_lower for w in ["ekran", "görüntü", "goruntu", "screenshot", "ss al", "resmini al"]):

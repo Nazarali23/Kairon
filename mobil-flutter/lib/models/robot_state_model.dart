@@ -25,6 +25,12 @@ class RobotStateModel {
   final bool speakerEnabled;
   final bool servoEnabled;
   final bool autoWakePc;
+  final bool presentationMode;
+  final int presentationHoldAction; // 0: Sunumu durdur (ESC), 1: Siyah ekran (B), 2: PC kilitle
+  final bool gestureSwapDir;
+  final int gestureType; // 0: yok, 1: sonraki slayt, 2: onceki slayt, 3: 1sn hold
+  final int gestureDtMs;
+  final int gestureSeq;
   final int pomodoroWorkMin;
   final int pomodoroBreakMin;
   final int pomodoroPhase; // 0: idle, 1: work, 2: break
@@ -69,6 +75,12 @@ class RobotStateModel {
     this.speakerEnabled = true,
     this.servoEnabled = true,
     this.autoWakePc = false,
+    this.presentationMode = false,
+    this.presentationHoldAction = 0,
+    this.gestureSwapDir = false,
+    this.gestureType = 0,
+    this.gestureDtMs = 0,
+    this.gestureSeq = 0,
     this.pomodoroWorkMin = 25,
     this.pomodoroBreakMin = 5,
     this.pomodoroPhase = 0,
@@ -113,6 +125,9 @@ class RobotStateModel {
     bool spk = prev?.speakerEnabled ?? true;
     bool srv = prev?.servoEnabled ?? true;
     bool autoWake = prev?.autoWakePc ?? false;
+    bool presMode = prev?.presentationMode ?? false;
+    int presHoldAct = prev?.presentationHoldAction ?? 0;
+    bool swapDir = prev?.gestureSwapDir ?? false;
     int pomoW = prev?.pomodoroWorkMin ?? 25;
     int pomoB = prev?.pomodoroBreakMin ?? 5;
 
@@ -132,6 +147,9 @@ class RobotStateModel {
           spk = (val & 512) == 0;
           srv = (val & 1024) == 0;
           autoWake = (val & (1 << 22)) != 0;
+          presMode = (val & (1 << 23)) != 0;
+          presHoldAct = (val >> 24) & 0x03;
+          swapDir = (val & (1 << 26)) != 0;
           final pw = (val >> 11) & 0x3F;
           if (pw >= 1 && pw <= 60) pomoW = pw;
           final pb = (val >> 17) & 0x1F;
@@ -158,9 +176,22 @@ class RobotStateModel {
       final mv = json['active_mode'] as int;
       if (mv >= 64) {
         autoWake = (mv & (1 << 22)) != 0;
+        presMode = (mv & (1 << 23)) != 0;
+        presHoldAct = (mv >> 24) & 0x03;
+        swapDir = (mv & (1 << 26)) != 0;
       }
     }
     if (json['auto_wake_pc'] is bool) autoWake = json['auto_wake_pc'] as bool;
+    if (json['presentation_mode'] is bool) presMode = json['presentation_mode'] as bool;
+    if (json['pres'] is bool) presMode = json['pres'] as bool;
+    if (json['presentation_hold_action'] is num) {
+      presHoldAct = (json['presentation_hold_action'] as num).toInt().clamp(0, 2);
+    }
+    if (json['g_hold_act'] is num) {
+      presHoldAct = (json['g_hold_act'] as num).toInt().clamp(0, 2);
+    }
+    if (json['gesture_swap_dir'] is bool) swapDir = json['gesture_swap_dir'] as bool;
+    if (json['g_swap'] is bool) swapDir = json['g_swap'] as bool;
     if (json['pomodoro_work_min'] is num) pomoW = (json['pomodoro_work_min'] as num).toInt().clamp(1, 60);
     if (json['pomodoro_break_min'] is num) pomoB = (json['pomodoro_break_min'] as num).toInt().clamp(1, 30);
 
@@ -192,6 +223,21 @@ class RobotStateModel {
       speakerEnabled: spk,
       servoEnabled: srv,
       autoWakePc: autoWake,
+      presentationMode: presMode,
+      presentationHoldAction: presHoldAct,
+      gestureSwapDir: swapDir,
+      gestureType: (json['gesture_type'] as num?)?.toInt() ??
+          (json['g_type'] as num?)?.toInt() ??
+          prev?.gestureType ??
+          0,
+      gestureDtMs: (json['gesture_dt_ms'] as num?)?.toInt() ??
+          (json['g_dt'] as num?)?.toInt() ??
+          prev?.gestureDtMs ??
+          0,
+      gestureSeq: (json['gesture_seq'] as num?)?.toInt() ??
+          (json['g_seq'] as num?)?.toInt() ??
+          prev?.gestureSeq ??
+          0,
       pomodoroWorkMin: pomoW,
       pomodoroBreakMin: pomoB,
       pomodoroPhase: (json['pomodoro_phase'] as num?)?.toInt() ??
@@ -235,6 +281,9 @@ class RobotStateModel {
     required int pomodoroWorkMin,
     required int pomodoroBreakMin,
     bool autoWakePc = false,
+    bool presentationMode = false,
+    int presentationHoldAction = 0,
+    bool gestureSwapDir = false,
   }) {
     final clean = modes.toSet();
     if (clean.isEmpty) clean.add('normal');
@@ -251,6 +300,9 @@ class RobotStateModel {
     val |= (pomodoroWorkMin.clamp(1, 60) & 0x3F) << 11;
     val |= (pomodoroBreakMin.clamp(1, 30) & 0x1F) << 17;
     if (autoWakePc) val |= (1 << 22);
+    if (presentationMode) val |= (1 << 23);
+    val |= (presentationHoldAction.clamp(0, 2) & 0x03) << 24;
+    if (gestureSwapDir) val |= (1 << 26);
     return val;
   }
 
@@ -265,6 +317,12 @@ class RobotStateModel {
     bool? speakerEnabled,
     bool? servoEnabled,
     bool? autoWakePc,
+    bool? presentationMode,
+    int? presentationHoldAction,
+    bool? gestureSwapDir,
+    int? gestureType,
+    int? gestureDtMs,
+    int? gestureSeq,
     int? pomodoroWorkMin,
     int? pomodoroBreakMin,
     int? pomodoroPhase,
@@ -305,6 +363,12 @@ class RobotStateModel {
       speakerEnabled: speakerEnabled ?? this.speakerEnabled,
       servoEnabled: servoEnabled ?? this.servoEnabled,
       autoWakePc: autoWakePc ?? this.autoWakePc,
+      presentationMode: presentationMode ?? this.presentationMode,
+      presentationHoldAction: presentationHoldAction ?? this.presentationHoldAction,
+      gestureSwapDir: gestureSwapDir ?? this.gestureSwapDir,
+      gestureType: gestureType ?? this.gestureType,
+      gestureDtMs: gestureDtMs ?? this.gestureDtMs,
+      gestureSeq: gestureSeq ?? this.gestureSeq,
       pomodoroWorkMin: pomodoroWorkMin ?? this.pomodoroWorkMin,
       pomodoroBreakMin: pomodoroBreakMin ?? this.pomodoroBreakMin,
       pomodoroPhase: pomodoroPhase ?? this.pomodoroPhase,
@@ -337,6 +401,8 @@ class RobotStateModel {
   }
 
   bool isModeActive(String mode) => activeModesList.contains(mode);
+
+  bool get isPresentationActive => presentationMode && isModeActive('focus');
 
   /// Robot son 60 sn DB sinyali VEYA son 35 sn Realtime/LAN pingi verdiyse cevrimici
   bool get isOnline {

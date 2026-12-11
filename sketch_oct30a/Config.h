@@ -119,9 +119,30 @@ volatile bool autoWakePc = false;
 volatile bool pcOnlineFlag = false;
 unsigned long lastPcSeenMs = 0;
 
+// Sunum Modu & Temassiz El Hareketi (Air-Gesture Controller) durumlari
+volatile bool presentationMode = false;
+volatile uint8_t presentationHoldAction = 0; // 0: Sunumu durdur (ESC), 1: Siyah ekran (B), 2: PC kilitle
+volatile bool gestureSwapDir = false;
+volatile int gestureLastType = 0;          // 0: yok, 1: sonraki slayt, 2: onceki slayt, 3: 1sn basili (hold)
+volatile int gestureLastDeltaMs = 0;
+volatile unsigned long gestureLastEventMs = 0;
+volatile uint32_t gestureSeq = 0;
+volatile int pendingGestureCode = 0;       // Core 1 -> Core 0: 1=next, 2=prev, 3=stop, 4=black, 5=lock
+volatile int pendingGestureDtMs = 0;
+volatile int pendingGestureChime = 0;      // Core 1 loopTask kisa sesli onay (4,5,6)
+volatile bool gestureLogPending = false;
+
 inline bool isModeActive(const char* m) {
   if (!m || !m[0]) return false;
   return activeModesStr.indexOf(m) >= 0;
+}
+
+inline bool isPresentationActive() {
+  return (bool)presentationMode && isModeActive("focus");
+}
+
+inline bool isFocusWorkActive() {
+  return isModeActive("focus") && !presentationMode;
 }
 
 inline int encodeActiveModesToInt() {
@@ -140,6 +161,9 @@ inline int encodeActiveModesToInt() {
   val |= ((pw & 0x3F) << 11);
   val |= ((pb & 0x1F) << 17);
   if (autoWakePc) val |= (1 << 22);
+  if (presentationMode) val |= (1 << 23);
+  val |= (((int)presentationHoldAction & 0x03) << 24);
+  if (gestureSwapDir) val |= (1 << 26);
   return val;
 }
 
@@ -162,6 +186,9 @@ inline void updateActiveModesFromInt(int val) {
     int pb = (val >> 17) & 0x1F;
     if (pb >= 1 && pb <= 30) pomoBreakMin = pb;
     autoWakePc = ((val & (1 << 22)) != 0);
+    presentationMode = ((val & (1 << 23)) != 0);
+    presentationHoldAction = (uint8_t)((val >> 24) & 0x03);
+    gestureSwapDir = ((val & (1 << 26)) != 0);
   } else {
     // Tekil Mod / Legacy
     switch (val) {

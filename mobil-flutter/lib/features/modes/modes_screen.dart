@@ -228,8 +228,46 @@ class ModesScreen extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (isSelected) ...[
-            // Canli Pomodoro ve Postur Paneli
+          // SUNUM MODU (AIR-GESTURE CONTROLLER) ANAHTARI
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            decoration: BoxDecoration(
+              color: (state.isPresentationActive ? const Color(0xFF00E5FF) : Colors.white10).withAlpha(
+                state.isPresentationActive ? 28 : 14,
+              ),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: state.isPresentationActive ? const Color(0xFF00E5FF) : Colors.white12,
+              ),
+            ),
+            child: SwitchListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+              secondary: Icon(
+                Icons.present_to_all,
+                color: state.isPresentationActive ? const Color(0xFF00E5FF) : Colors.white70,
+              ),
+              title: const Text(
+                'Sunum Modu (Air-Gesture)',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text(
+                state.isPresentationActive
+                    ? 'Zamanlayıcı ve duruş uyarısı kapatıldı — 90° Sonar Δt el hareketi aktif!'
+                    : 'Açıldığında zamanlayıcı & duruş takibi durur, el hareketiyle slayt geçer.',
+                style: const TextStyle(fontSize: 11, color: Colors.white70),
+              ),
+              value: state.isPresentationActive,
+              activeColor: const Color(0xFF00E5FF),
+              onChanged: (v) => service.setPresentationSettings(enabled: v),
+            ),
+          ),
+
+          if (state.isPresentationActive) ...[
+            _buildPresentationPanel(service, state),
+          ] else ...[
+            if (isSelected) ...[
+              // Canli Pomodoro ve Postur Paneli
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
@@ -376,9 +414,156 @@ class ModesScreen extends StatelessWidget {
                   max: 20,
                   divisions: 19,
                   activeColor: Colors.greenAccent,
-                  label: '${state.pomodoroBreakMin} dk',
-                  onChanged: (v) => service.setPomodoroSettings(breakMin: v.round()),
+                label: '${state.pomodoroBreakMin} dk',
+                onChanged: (v) => service.setPomodoroSettings(breakMin: v.round()),
+              ),
+            ),
+          ],
+        ),
+          ], // end else (Pomodoro & Postur)
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPresentationPanel(SupabaseService service, RobotStateModel state) {
+    final gType = state.gestureType;
+    final dtMs = state.gestureDtMs;
+    String lastActionTxt = 'El hareketi bekleniyor...';
+    Color lastCol = const Color(0xFF00E5FF);
+    if (gType == 1) {
+      lastActionTxt = 'Sonraki Slayt >> (Δt: $dtMs ms)';
+      lastCol = Colors.greenAccent;
+    } else if (gType == 2) {
+      lastActionTxt = '<< Önceki Slayt (Δt: $dtMs ms)';
+      lastCol = Colors.lightBlueAccent;
+    } else if (gType == 3) {
+      lastActionTxt = state.presentationHoldAction == 2
+          ? 'PC Ekranı Kilitlendi (${dtMs}ms)'
+          : (state.presentationHoldAction == 1 ? 'Siyah Ekran (B) (${dtMs}ms)' : 'Sunum Durduruldu (ESC)');
+      lastCol = Colors.amberAccent;
+    }
+
+    final holdOpts = <int, String>{
+      0: 'Sunumu Durdur (ESC)',
+      1: 'Siyah Ekran (B)',
+      2: 'PC Ekranını Kilitle',
+    };
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0E1726),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF00E5FF).withAlpha(90)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.waving_hand, color: lastCol, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  lastActionTxt,
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: lastCol),
                 ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: (service.isPcOnline ? Colors.greenAccent : Colors.amberAccent).withAlpha(30),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  service.isPcOnline ? 'PC Hazır' : 'PC Kapalı',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    color: service.isPcOnline ? Colors.greenAccent : Colors.amberAccent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '• Elini robotun önünden sağa salla → Sonraki Slayt\n'
+            '• Sola doğru salla → Önceki Slayt\n'
+            '• Elini 1 sn yakında tut → Aşağıdaki aksiyon:',
+            style: TextStyle(fontSize: 11, color: Colors.white70, height: 1.35),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: holdOpts.entries.map((e) {
+              final sel = state.presentationHoldAction == e.key;
+              return ChoiceChip(
+                label: Text(e.value, style: const TextStyle(fontSize: 11)),
+                selected: sel,
+                selectedColor: const Color(0xFF00E5FF).withAlpha(75),
+                onSelected: (_) => service.setPresentationSettings(holdAction: e.key),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text(
+              'Sensör Yönünü Ters Çevir (Sağ ↔ Sol)',
+              style: TextStyle(fontSize: 11, color: Colors.white70),
+            ),
+            value: state.gestureSwapDir,
+            activeColor: const Color(0xFF00E5FF),
+            onChanged: (v) => service.setPresentationSettings(swapDir: v),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.lightBlueAccent,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: const Icon(Icons.arrow_back, size: 14),
+                label: const Text('Önceki Test', style: TextStyle(fontSize: 11)),
+                onPressed: () => service.triggerPresentationTest('slide_prev'),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF00E5FF),
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: const Icon(Icons.arrow_forward, size: 14),
+                label: const Text('Sonraki Test', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                onPressed: () => service.triggerPresentationTest('slide_next'),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.amberAccent,
+                  side: BorderSide(color: Colors.amberAccent.withAlpha(120)),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: const Icon(Icons.pan_tool_outlined, size: 14),
+                label: const Text('Hold Test', style: TextStyle(fontSize: 11)),
+                onPressed: () {
+                  final act = state.presentationHoldAction == 2
+                      ? 'lock_screen'
+                      : (state.presentationHoldAction == 1 ? 'presentation_black' : 'presentation_stop');
+                  service.triggerPresentationTest(act);
+                },
               ),
             ],
           ),

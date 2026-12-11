@@ -170,7 +170,7 @@ class SupabaseService extends ChangeNotifier {
       _localCountdownTimer?.cancel();
       _localCountdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
         final st = _robotState;
-        if (st != null && st.isModeActive('focus') && st.pomodoroPhase > 0 && !st.pomodoroPaused && st.pomodoroRemSec > 0) {
+        if (st != null && st.isModeActive('focus') && !st.presentationMode && st.pomodoroPhase > 0 && !st.pomodoroPaused && st.pomodoroRemSec > 0) {
           _robotState = st.copyWith(pomodoroRemSec: st.pomodoroRemSec - 1);
           notifyListeners();
         }
@@ -314,6 +314,22 @@ class SupabaseService extends ChangeNotifier {
             ));
             notifyListeners();
             fetchReminders();
+          },
+        )
+        .onBroadcast(
+          event: 'gesture_event',
+          callback: (payload) {
+            final gType = (payload['type'] as num?)?.toInt() ?? 0;
+            final dtMs = (payload['dt_ms'] as num?)?.toInt() ?? 0;
+            final seq = (payload['seq'] as num?)?.toInt() ?? 0;
+            if (_robotState != null) {
+              _robotState = _robotState!.copyWith(
+                gestureType: gType,
+                gestureDtMs: dtMs,
+                gestureSeq: seq,
+              );
+              notifyListeners();
+            }
           },
         )
         .onBroadcast(
@@ -570,6 +586,9 @@ class SupabaseService extends ChangeNotifier {
     String? pomodoroCmd,
     bool? recalibrateSonar,
     bool? autoWakePc,
+    bool? presentationMode,
+    int? presentationHoldAction,
+    bool? gestureSwapDir,
     bool persistToDb = true,
   }) async {
     if (!AppConfig.isConfigured || _robotState == null) return false;
@@ -589,6 +608,15 @@ class SupabaseService extends ChangeNotifier {
     final newPomoB = (pomodoroBreakMin ?? cur.pomodoroBreakMin).clamp(1, 30);
     final newCare = (careIntervalMin ?? cur.careIntervalMin).clamp(5, 180);
     final newAutoWake = autoWakePc ?? cur.autoWakePc;
+    bool newPres = presentationMode ?? cur.presentationMode;
+    if (modes != null && !cleanModes.contains('focus') && presentationMode != true) {
+      newPres = false;
+    }
+    if (newPres && !cleanModes.contains('focus')) {
+      cleanModes.add('focus');
+    }
+    final newPresHold = (presentationHoldAction ?? cur.presentationHoldAction).clamp(0, 2);
+    final newSwapDir = gestureSwapDir ?? cur.gestureSwapDir;
     final nextVer = _nextVersion();
     final opId = _nextOpId();
 
@@ -600,6 +628,9 @@ class SupabaseService extends ChangeNotifier {
       pomodoroWorkMin: newPomoW,
       pomodoroBreakMin: newPomoB,
       autoWakePc: newAutoWake,
+      presentationMode: newPres,
+      presentationHoldAction: newPresHold,
+      gestureSwapDir: newSwapDir,
     );
 
     const stylesList = ['komik', 'ciddi', 'zeki', 'soguk', 'sevimli', 'otomatik'];
@@ -610,7 +641,10 @@ class SupabaseService extends ChangeNotifier {
     int nextPhase = cur.pomodoroPhase;
     int nextRem = cur.pomodoroRemSec;
     bool nextPaused = cur.pomodoroPaused;
-    if (pomodoroCmd == 'start') {
+    if (newPres) {
+      nextPhase = 0;
+      nextPaused = false;
+    } else if (pomodoroCmd == 'start') {
       nextPhase = 1;
       nextPaused = false;
       nextRem = newPomoW * 60;
@@ -626,8 +660,8 @@ class SupabaseService extends ChangeNotifier {
       nextPhase = cleanModes.contains('focus') ? 1 : 0;
       nextPaused = false;
       nextRem = newPomoW * 60;
-    } else if (modes != null) {
-      if (cleanModes.contains('focus') && !cur.isModeActive('focus')) {
+    } else if (modes != null || presentationMode == false) {
+      if (cleanModes.contains('focus') && (!cur.isModeActive('focus') || (cur.presentationMode && !newPres))) {
         nextPhase = 1;
         nextPaused = false;
         nextRem = newPomoW * 60;
@@ -651,8 +685,12 @@ class SupabaseService extends ChangeNotifier {
       pomodoroPhase: nextPhase,
       pomodoroRemSec: nextRem,
       pomodoroPaused: nextPaused,
+      postureBad: newPres ? false : cur.postureBad,
       careIntervalMin: newCare,
       autoWakePc: newAutoWake,
+      presentationMode: newPres,
+      presentationHoldAction: newPresHold,
+      gestureSwapDir: newSwapDir,
     );
     notifyListeners();
 
@@ -665,6 +703,9 @@ class SupabaseService extends ChangeNotifier {
       'speaker_enabled': newSpk,
       'servo_enabled': newSrv,
       'auto_wake_pc': newAutoWake,
+      'presentation_mode': newPres,
+      'presentation_hold_action': newPresHold,
+      'gesture_swap_dir': newSwapDir,
       'volume': newVol,
       'screen_brightness': newBright,
       'style_mode': styleInt,
@@ -753,6 +794,66 @@ class SupabaseService extends ChangeNotifier {
   Future<bool> setCareInterval(int minutes) => _pushConfigUpdate(careIntervalMin: minutes, persistToDb: false);
 
   Future<bool> setAutoWakePc(bool enabled) => _pushConfigUpdate(autoWakePc: enabled);
+
+  Future<bool> setPresentationSettings({
+    bool? enabled,
+    int? holdAction,
+    bool? swapDir,
+  }) {
+    final cur = _robotState;
+    List<String>? nextModes;
+    if (enabled == true && cur != null && !cur.isModeActive('focus')) {
+      nextModes = [...cur.activeModesList, 'focus'];
+    }
+    return _pushConfigUpdate(
+      modes: nextModes,
+      presentationMode: enabled,
+      presentationHoldAction: holdAction,
+      gestureSwapDir: swapDir,
+    );
+  }
+
+  /// Sunum / Air-Gesture komutunu test etmek veya uzaktan tetiklemek icin
+  Future<bool> triggerPresentationTest(String action) async {
+    final lanRobot = await _lanHttp('POST', '/api/gesture/test', body: {'action': action});
+    if (lanRobot != null && lanRobot['ok'] == true) return true;
+
+    final user = Supabase.instance.client.auth.currentUser;
+    if (!kIsWeb && _pcLanHost.isNotEmpty) {
+      final cl = HttpClient();
+      cl.connectionTimeout = const Duration(milliseconds: 500);
+      try {
+        final req = await cl.postUrl(Uri.parse('http://$_pcLanHost/api/command'));
+        req.headers.set('Content-Type', 'application/json; charset=utf-8');
+        req.add(utf8.encode(jsonEncode({
+          'kind': 'gesture',
+          'action': action,
+          'delta_ms': 120,
+          'nonce': _nextOpId(),
+          if (user != null) 'owner_id': user.id,
+        })));
+        final resp = await req.close().timeout(const Duration(milliseconds: 800));
+        if (resp.statusCode >= 200 && resp.statusCode < 300) return true;
+      } catch (_) {
+      } finally {
+        cl.close(force: true);
+      }
+    }
+    if (_liveChannel != null) {
+      unawaited(_liveChannel!.sendBroadcastMessage(
+        event: 'pc_cmd',
+        payload: {
+          'kind': 'gesture',
+          'action': action,
+          'delta_ms': 120,
+          'nonce': _nextOpId(),
+          if (user != null) 'owner_id': user.id,
+        },
+      ));
+      return true;
+    }
+    return false;
+  }
 
   Future<bool> recalibrateSonar() => _pushConfigUpdate(recalibrateSonar: true, persistToDb: false);
 

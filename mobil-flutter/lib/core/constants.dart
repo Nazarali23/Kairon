@@ -19,7 +19,7 @@ class RobotModes {
 
   static const Map<String, String> descriptions = {
     normal: 'Sohbet, genel sorular ve günlük asistanlık.',
-    focus: 'Pomodoro sayacı ve 35 cm postür/ekran mesafesi takibi.',
+    focus: 'Pomodoro sayacı, 35 cm postür takibi veya temassız Sunum (Air-Gesture) modu.',
     guard: 'PIR ve sonar hareket alarmları, anlık caydırıcı tepkiler.',
     sleep: 'Ekran saat modunda, sessiz gece hareket analizi.',
     care: 'İlaç/su hatırlatıcıları ve uzun süreli hareketsizlik uyarısı.',
