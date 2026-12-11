@@ -180,21 +180,45 @@ class ModesScreen extends StatelessWidget {
                     ),
                   ],
 
-                  // GECE & UYKU MODU DURUM ROZETI
+                  // GECE & UYKU MODU DURUM ROZETI & ALARM TEKRAR SURESI
                   if (mode == RobotModes.sleep && isSelected) ...[
                     const Divider(height: 1, color: Colors.white12),
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                      child: Row(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(Icons.nightlight_round, size: 16, color: color),
-                          const SizedBox(width: 8),
-                          const Expanded(
-                            child: Text(
-                              'Gece saati kısık ışıkta aktif, servolar uykuda. Gece hareketleri sessizce telemetriye işlenir.',
-                              style: TextStyle(fontSize: 11, color: Colors.white70),
-                            ),
+                          Row(
+                            children: [
+                              Icon(Icons.nightlight_round, size: 16, color: color),
+                              const SizedBox(width: 8),
+                              const Expanded(
+                                child: Text(
+                                  'Gece saati kısık ışıkta aktif, servolar uykuda. Alarmlar sonar <28 cm olana dek kapanmaz.',
+                                  style: TextStyle(fontSize: 11, color: Colors.white70),
+                                ),
+                              ),
+                            ],
                           ),
+                          if (state != null) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              'Uyku Alarmı Tekrar Süresi (${state.sleepAlarmRepeatMin} dk):',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white70),
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              children: [5, 6, 7, 8, 9, 10].map((m) {
+                                return ChoiceChip(
+                                  label: Text('$m dk', style: const TextStyle(fontSize: 11)),
+                                  selected: state.sleepAlarmRepeatMin == m,
+                                  selectedColor: color.withAlpha(85),
+                                  onSelected: (_) => service.setSleepAlarmRepeatMin(m),
+                                );
+                              }).toList(),
+                            ),
+                          ],
                         ],
                       ),
                     ),

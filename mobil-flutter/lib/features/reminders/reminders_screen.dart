@@ -168,10 +168,12 @@ class _RemindersScreenState extends State<RemindersScreen> {
                           '${DateFormat('yyyy-MM-dd').format(selectedDate)} ${selectedTime.hour.toString().padLeft(2, '0')}:${selectedTime.minute.toString().padLeft(2, '0')}';
 
                       final service = context.read<SupabaseService>();
+                      final messenger = ScaffoldMessenger.of(context);
+                      final nav = Navigator.of(ctx);
                       final ok = await service.addReminder(text, dueStr, recurring: recurring);
                       if (mounted) {
-                        Navigator.pop(ctx);
-                        ScaffoldMessenger.of(context).showSnackBar(
+                        nav.pop();
+                        messenger.showSnackBar(
                           SnackBar(
                             backgroundColor: ok ? Colors.green : Colors.redAccent,
                             content: Text(ok ? 'Hatırlatıcı robota iletildi!' : 'Kaydedilemedi: ${service.errorMessage ?? "Veritabanı hatası"}'),
@@ -187,6 +189,61 @@ class _RemindersScreenState extends State<RemindersScreen> {
           },
         );
       },
+    );
+  }
+
+  Widget _buildSleepAlarmSettingsCard(SupabaseService service) {
+    final repeatMin = service.robotState?.sleepAlarmRepeatMin ?? 5;
+    final options = [5, 6, 7, 8, 9, 10];
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF131A26),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.deepPurpleAccent.withAlpha(80)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.bedtime, color: Colors.deepPurpleAccent, size: 18),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Alarm Davranışı & Uyku Modu Tekrarı',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                ),
+              ),
+              Text(
+                '$repeatMin dk',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF00E5FF)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '• Alarmlar sırayla gelir, hareket algılanana kadar kapanmaz.\n'
+            '• Gece Uyku Modunda sonar < 28 cm olana dek her $repeatMin dk\'da tekrar çalar:',
+            style: const TextStyle(fontSize: 11, color: Colors.white70, height: 1.35),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            children: options.map((m) {
+              final sel = repeatMin == m;
+              return ChoiceChip(
+                label: Text('$m dk', style: const TextStyle(fontSize: 11)),
+                selected: sel,
+                selectedColor: Colors.deepPurpleAccent.withAlpha(90),
+                onSelected: (_) => service.setSleepAlarmRepeatMin(m),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
     );
   }
 
@@ -213,113 +270,124 @@ class _RemindersScreenState extends State<RemindersScreen> {
       ),
       body: service.isRemindersLoading
           ? const Center(child: CircularProgressIndicator())
-          : reminders.isEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.notifications_none, size: 56, color: Colors.grey),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Henüz bir hatırlatıcı eklenmemiş.',
-                        style: TextStyle(color: Colors.white70),
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Alttaki butona tıklayarak robotun tam saatinde söyleyeceği bildirimler ekleyin.',
-                        style: TextStyle(fontSize: 12, color: Colors.grey),
-                      ),
-                      const SizedBox(height: 16),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF00E5FF),
-                          foregroundColor: Colors.black,
-                        ),
-                        onPressed: _showAddDialog,
-                        icon: const Icon(Icons.add),
-                        label: const Text('Hatırlatıcı Oluştur'),
-                      ),
-                    ],
-                  ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: reminders.length,
-                  itemBuilder: (_, idx) {
-                    final item = reminders[idx];
-                    final isDone = item.asked;
-
-                    return Card(
-                      margin: const EdgeInsets.only(bottom: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                        side: BorderSide(
-                          color: isDone ? Colors.white12 : const Color(0xFF00E5FF).withAlpha(50),
-                        ),
-                      ),
-                      child: ListTile(
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        leading: IconButton(
-                          icon: Icon(
-                            isDone ? Icons.check_circle : Icons.radio_button_unchecked,
-                            color: isDone ? Colors.greenAccent : const Color(0xFF00E5FF),
-                          ),
-                          onPressed: () {
-                            if (item.id != null) {
-                              service.toggleReminderAsked(item.id!, isDone);
-                            }
-                          },
-                        ),
-                        title: Text(
-                          item.text,
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            decoration: isDone ? TextDecoration.lineThrough : null,
-                            color: isDone ? Colors.grey : Colors.white,
-                          ),
-                        ),
-                        subtitle: Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Row(
+          : Column(
+              children: [
+                _buildSleepAlarmSettingsCard(service),
+                Expanded(
+                  child: reminders.isEmpty
+                      ? Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(Icons.access_time, size: 14, color: isDone ? Colors.grey : Colors.amberAccent),
-                              const SizedBox(width: 4),
-                              Text(
-                                item.due,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: isDone ? Colors.grey : Colors.amberAccent,
+                              const Icon(Icons.notifications_none, size: 56, color: Colors.grey),
+                              const SizedBox(height: 12),
+                              const Text(
+                                'Henüz bir hatırlatıcı eklenmemiş.',
+                                style: TextStyle(color: Colors.white70),
+                              ),
+                              const SizedBox(height: 6),
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 24),
+                                child: Text(
+                                  'Alttaki butona tıklayarak robotun tam saatinde söyleyeceği bildirimler ekleyin.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(fontSize: 12, color: Colors.grey),
                                 ),
                               ),
-                              if (item.recurring != 'none') ...[
-                                const SizedBox(width: 10),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: Colors.blue.withAlpha(40),
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    item.recurring == 'daily' ? 'Her Gün' : 'Haftalık',
-                                    style: const TextStyle(fontSize: 10, color: Colors.blueAccent),
-                                  ),
+                              const SizedBox(height: 16),
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF00E5FF),
+                                  foregroundColor: Colors.black,
                                 ),
-                              ],
+                                onPressed: _showAddDialog,
+                                icon: const Icon(Icons.add),
+                                label: const Text('Hatırlatıcı Oluştur'),
+                              ),
                             ],
                           ),
-                        ),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
-                          onPressed: () {
-                            if (item.id != null) {
-                              service.deleteReminder(item.id!);
-                            }
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.all(16),
+                          itemCount: reminders.length,
+                          itemBuilder: (_, idx) {
+                            final item = reminders[idx];
+                            final isDone = item.asked;
+
+                            return Card(
+                              margin: const EdgeInsets.only(bottom: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                                side: BorderSide(
+                                  color: isDone ? Colors.white12 : const Color(0xFF00E5FF).withAlpha(50),
+                                ),
+                              ),
+                              child: ListTile(
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                leading: IconButton(
+                                  icon: Icon(
+                                    isDone ? Icons.check_circle : Icons.radio_button_unchecked,
+                                    color: isDone ? Colors.greenAccent : const Color(0xFF00E5FF),
+                                  ),
+                                  onPressed: () {
+                                    if (item.id != null) {
+                                      service.toggleReminderAsked(item.id!, isDone);
+                                    }
+                                  },
+                                ),
+                                title: Text(
+                                  item.text,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    decoration: isDone ? TextDecoration.lineThrough : null,
+                                    color: isDone ? Colors.grey : Colors.white,
+                                  ),
+                                ),
+                                subtitle: Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.access_time, size: 14, color: isDone ? Colors.grey : Colors.amberAccent),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        item.due,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: isDone ? Colors.grey : Colors.amberAccent,
+                                        ),
+                                      ),
+                                      if (item.recurring != 'none') ...[
+                                        const SizedBox(width: 10),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: Colors.blue.withAlpha(40),
+                                            borderRadius: BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            item.recurring == 'daily' ? 'Her Gün' : 'Haftalık',
+                                            style: const TextStyle(fontSize: 10, color: Colors.blueAccent),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                                trailing: IconButton(
+                                  icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
+                                  onPressed: () {
+                                    if (item.id != null) {
+                                      service.deleteReminder(item.id!);
+                                    }
+                                  },
+                                ),
+                              ),
+                            );
                           },
                         ),
-                      ),
-                    );
-                  },
                 ),
+              ],
+            ),
     );
   }
 }

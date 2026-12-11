@@ -80,6 +80,10 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
                   _buildActivityBarChartCard(logs),
                   const SizedBox(height: 20),
 
+                  // 3B. Gece & Uyku Analizi Grafiği
+                  _buildSleepChartCard(logs),
+                  const SizedBox(height: 20),
+
                   // 4. Son Telemetri Olay Günlüğü (Event Logs)
                   _buildEventsListCard(logs, service),
                 ],
@@ -110,16 +114,23 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Row(
-                  children: [
-                    Icon(Icons.developer_board, color: Color(0xFF00E5FF), size: 18),
-                    SizedBox(width: 8),
-                    Text(
-                      'FREERTOS ÇEKİRDEK & RMT DONANIM MONİTÖRÜ',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                    ),
-                  ],
+                const Expanded(
+                  child: Row(
+                    children: [
+                      Icon(Icons.developer_board, color: Color(0xFF00E5FF), size: 18),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'FREERTOS ÇEKİRDEK & RMT MONİTÖRÜ',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+                const SizedBox(width: 8),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
@@ -275,7 +286,7 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
     List<FlSpot> spots = [];
     if (validLogs.isNotEmpty) {
       for (int i = 0; i < validLogs.length; i++) {
-        spots.add(FlSpot(i.toDouble(), validLogs[i].distanceCm!));
+        spots.add(FlSpot(i.toDouble(), validLogs[i].distanceCm!.clamp(0.0, 100.0)));
       }
     } else {
       // Varsayılan sağlıklı demo çizgisi
@@ -299,16 +310,23 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Row(
-                  children: [
-                    Icon(Icons.show_chart, color: Color(0xFF00E5FF), size: 20),
-                    SizedBox(width: 8),
-                    Text(
-                      'POSTÜR & EKRAN MESAFESİ (cm)',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.5),
-                    ),
-                  ],
+                const Expanded(
+                  child: Row(
+                    children: [
+                      Icon(Icons.show_chart, color: Color(0xFF00E5FF), size: 20),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'POSTÜR & EKRAN MESAFESİ (cm)',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.3),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+                const SizedBox(width: 8),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
@@ -333,15 +351,16 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
               height: 180,
               child: LineChart(
                 LineChartData(
-                  minY: 15,
-                  maxY: 65,
+                  minY: 0,
+                  maxY: 100,
+                  clipData: const FlClipData.all(),
                   gridData: FlGridData(
                     show: true,
                     drawVerticalLine: false,
-                    horizontalInterval: 10,
+                    horizontalInterval: 20,
                     getDrawingHorizontalLine: (val) {
-                      if (val == 35) {
-                        return const FlLine(color: Colors.redAccent, strokeWidth: 1.5, dashArray: [4, 4]);
+                      if (val == 35 || val == 40) {
+                        return const FlLine(color: Colors.redAccent, strokeWidth: 1.3, dashArray: [4, 4]);
                       }
                       return FlLine(color: Colors.white.withAlpha(15), strokeWidth: 1);
                     },
@@ -352,7 +371,7 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
                     bottomTitles: AxisTitles(
                       sideTitles: SideTitles(
                         showTitles: true,
-                        reservedSize: 22,
+                        reservedSize: 24,
                         interval: 2,
                         getTitlesWidget: (val, meta) {
                           return Text(
@@ -365,8 +384,8 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
                     leftTitles: AxisTitles(
                       sideTitles: SideTitles(
                         showTitles: true,
-                        reservedSize: 28,
-                        interval: 15,
+                        reservedSize: 34,
+                        interval: 25,
                         getTitlesWidget: (val, meta) {
                           return Text(
                             '${val.toInt()}',
@@ -436,9 +455,13 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
               children: [
                 Icon(Icons.bar_chart, color: Color(0xFF00E5FF), size: 20),
                 SizedBox(width: 8),
-                Text(
-                  'SAATLİK MASA BAŞI HAREKETLİLİK (% DOLULUK)',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.5),
+                Expanded(
+                  child: Text(
+                    'SAATLİK MASA BAŞI HAREKETLİLİK (% DOLULUK)',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.3),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ],
             ),
@@ -465,7 +488,7 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
                     leftTitles: AxisTitles(
                       sideTitles: SideTitles(
                         showTitles: true,
-                        reservedSize: 28,
+                        reservedSize: 36,
                         interval: 50,
                         getTitlesWidget: (val, meta) => Text('%${val.toInt()}', style: const TextStyle(fontSize: 10, color: Colors.grey)),
                       ),
@@ -473,8 +496,138 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
                     bottomTitles: AxisTitles(
                       sideTitles: SideTitles(
                         showTitles: true,
-                        reservedSize: 22,
-                        getTitlesWidget: (val, meta) => Text('${val.toInt()}:00', style: const TextStyle(fontSize: 10, color: Colors.grey)),
+                        reservedSize: 24,
+                        getTitlesWidget: (val, meta) => Text('${val.toInt().toString().padLeft(2, '0')}:00', style: const TextStyle(fontSize: 10, color: Colors.grey)),
+                      ),
+                    ),
+                  ),
+                  borderData: FlBorderData(show: false),
+                  barGroups: barGroups,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSleepChartCard(List<SensorLogModel> logs) {
+    final sleepLogs = logs
+        .where((l) => l.activeMode.contains('sleep') || l.eventType == 'sleep_move')
+        .toList();
+
+    final nightSlots = [22, 0, 2, 4, 6, 8];
+    int totalMoves = 0;
+    final barGroups = nightSlots.map((slotH) {
+      final cnt = sleepLogs.where((l) {
+        final dt = l.createdAt?.toLocal();
+        if (dt == null) return false;
+        return dt.hour == slotH || dt.hour == (slotH + 1) % 24;
+      }).length;
+      totalMoves += cnt;
+      final val = sleepLogs.isNotEmpty
+          ? min(cnt * 30.0 + 10.0, 100.0)
+          : ((slotH == 0 || slotH == 4) ? 45.0 : 18.0);
+
+      return BarChartGroupData(
+        x: slotH,
+        barRods: [
+          BarChartRodData(
+            toY: val,
+            color: val > 55 ? Colors.amberAccent : const Color(0xFF9575CD),
+            width: 14,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ],
+      );
+    }).toList();
+
+    final qualityText = sleepLogs.isEmpty
+        ? 'Kayıt Bekleniyor'
+        : (totalMoves <= 4 ? 'Sakin Uyku' : 'Hareketli Uyku');
+
+    return Card(
+      color: const Color(0xFF131A26),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: Colors.deepPurpleAccent.withAlpha(55)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Expanded(
+                  child: Row(
+                    children: [
+                      Icon(Icons.bedtime, color: Colors.deepPurpleAccent, size: 20),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'GECE & UYKU ANALİZİ GRAFİĞİ',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.3),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.deepPurpleAccent.withAlpha(35),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.deepPurpleAccent.withAlpha(90)),
+                  ),
+                  child: Text(
+                    '$qualityText (${sleepLogs.length})',
+                    style: const TextStyle(fontSize: 10, color: Color(0xFFD1C4E9), fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Gece & Uyku Modunda PIR sensörü tarafından algılanan dönme ve hareket yoğunluğu (22:00 - 08:00).',
+              style: TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+            const SizedBox(height: 20),
+            SizedBox(
+              height: 150,
+              child: BarChart(
+                BarChartData(
+                  maxY: 100,
+                  gridData: FlGridData(
+                    show: true,
+                    drawVerticalLine: false,
+                    horizontalInterval: 25,
+                    getDrawingHorizontalLine: (val) => FlLine(color: Colors.white.withAlpha(15), strokeWidth: 1),
+                  ),
+                  titlesData: FlTitlesData(
+                    rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                    topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                    leftTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                        reservedSize: 36,
+                        interval: 50,
+                        getTitlesWidget: (val, meta) => Text('%${val.toInt()}', style: const TextStyle(fontSize: 10, color: Colors.grey)),
+                      ),
+                    ),
+                    bottomTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                        reservedSize: 24,
+                        getTitlesWidget: (val, meta) => Text(
+                          '${val.toInt().toString().padLeft(2, '0')}:00',
+                          style: const TextStyle(fontSize: 10, color: Colors.grey),
+                        ),
                       ),
                     ),
                   ),
@@ -504,16 +657,23 @@ class _TelemetryScreenState extends State<TelemetryScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Row(
-                  children: [
-                    Icon(Icons.history, color: Color(0xFF00E5FF), size: 20),
-                    SizedBox(width: 8),
-                    Text(
-                      'CANLI SENSÖR & GÜVENLİK OLAY GÜNLÜĞÜ',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.5),
-                    ),
-                  ],
+                const Expanded(
+                  child: Row(
+                    children: [
+                      Icon(Icons.history, color: Color(0xFF00E5FF), size: 20),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'CANLI SENSÖR & GÜVENLİK OLAY GÜNLÜĞÜ',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.3),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+                const SizedBox(width: 8),
                 Text(
                   '${logs.length} Kayıt',
                   style: const TextStyle(fontSize: 11, color: Colors.grey),

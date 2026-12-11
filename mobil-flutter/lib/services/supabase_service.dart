@@ -31,6 +31,11 @@ class SupabaseService extends ChangeNotifier {
   String? _errorMessage;
   Timer? _safetyTimer;
   Timer? _localCountdownTimer;
+  Timer? _aiPollTimer;
+  int _aiPollTicks = 0;
+  int _lastPushVersion = 0;
+  DateTime? _lastPushAt;
+  DateTime? _lastGuardAlertAt;
 
   RealtimeChannel? _liveChannel;
   RealtimeChannel? _dbChannel;
@@ -80,6 +85,7 @@ class SupabaseService extends ChangeNotifier {
   bool get isRemindersLoading => _isRemindersLoading;
 
   List<InboxItemModel> get inboxItems => _inboxItems;
+  int get unreadInboxCount => _inboxItems.where((i) => !i.isRead).length;
   bool get isInboxLoading => _isInboxLoading;
 
   List<SensorLogModel> get sensorLogs => _sensorLogs;
@@ -139,6 +145,13 @@ class SupabaseService extends ChangeNotifier {
     final nowSec = (DateTime.now().millisecondsSinceEpoch ~/ 1000) % 2000000000;
     final cur = _robotState?.configVersion ?? 0;
     return nowSec > cur ? nowSec : cur + 1;
+  }
+
+  bool _isStaleIncoming(Map<String, dynamic> payload) {
+    if (_lastPushAt == null) return false;
+    if (DateTime.now().difference(_lastPushAt!).inMilliseconds > 4500) return false;
+    final inVer = (payload['config_version'] as num?)?.toInt() ?? 0;
+    return inVer < _lastPushVersion;
   }
 
   Future<void> init() async {
@@ -214,7 +227,7 @@ class SupabaseService extends ChangeNotifier {
             if (ip.isNotEmpty && ip != '0.0.0.0') _robotLanIp = ip;
             final pm = _normalizeMac(payload['pc_mac']?.toString() ?? '');
             if (pm.isNotEmpty) _pcMac = pm;
-            if (_robotState != null) {
+            if (_robotState != null && !_isStaleIncoming(payload)) {
               _robotState = RobotStateModel.fromJson(payload, prev: _robotState);
               notifyListeners();
             }
@@ -228,6 +241,7 @@ class SupabaseService extends ChangeNotifier {
             if (q.isNotEmpty) _lastAiQuestion = q;
             if (a.isNotEmpty) _lastAiReply = a;
             _isAiWaiting = false;
+            _aiPollTimer?.cancel();
             notifyListeners();
           },
         )
@@ -244,6 +258,7 @@ class SupabaseService extends ChangeNotifier {
         .onBroadcast(
           event: 'guard_alert',
           callback: (payload) {
+            _lastGuardAlertAt = DateTime.now();
             final msg = payload['msg']?.toString() ?? 'Bekçi modunda hareket algılandı!';
             _pendingAlerts.add(LiveAlertEvent(
               title: 'Bekçi Güvenlik Alarmı!',
@@ -417,10 +432,12 @@ class SupabaseService extends ChangeNotifier {
           callback: (payload) {
             final rec = payload.newRecord;
             if (rec.isNotEmpty && (rec['id'] == 1 || rec['id'] == null)) {
-              _robotState = RobotStateModel.fromJson(rec, prev: _robotState);
-              final ip = _robotState?.localIp ?? '';
-              if (ip.isNotEmpty) _robotLanIp = ip;
-              notifyListeners();
+              if (!_isStaleIncoming(rec)) {
+                _robotState = RobotStateModel.fromJson(rec, prev: _robotState);
+                final ip = _robotState?.localIp ?? '';
+                if (ip.isNotEmpty) _robotLanIp = ip;
+                notifyListeners();
+              }
             }
           },
         )
@@ -434,7 +451,22 @@ class SupabaseService extends ChangeNotifier {
           event: PostgresChangeEvent.insert,
           schema: 'public',
           table: 'app_inbox',
-          callback: (_) => fetchInbox(),
+          callback: (payload) {
+            final rec = payload.newRecord;
+            if (rec['kind'] == 'alert') {
+              final recentBc = _lastGuardAlertAt != null &&
+                  DateTime.now().difference(_lastGuardAlertAt!).inSeconds < 6;
+              if (!recentBc) {
+                _lastGuardAlertAt = DateTime.now();
+                _pendingAlerts.add(LiveAlertEvent(
+                  title: rec['title']?.toString() ?? 'Bekçi Güvenlik Alarmı!',
+                  body: rec['body']?.toString() ?? 'Robot hareket algıladı!',
+                  kind: 'guard',
+                ));
+              }
+            }
+            fetchInbox();
+          },
         )
         .onPostgresChanges(
           event: PostgresChangeEvent.insert,
@@ -509,13 +541,16 @@ class SupabaseService extends ChangeNotifier {
     if (res != null && _robotState != null) {
       final pm = _normalizeMac(res['pc_mac']?.toString() ?? '');
       if (pm.isNotEmpty) _pcMac = pm;
-      _robotState = RobotStateModel.fromJson(res, prev: _robotState);
+      if (!_isStaleIncoming(res)) {
+        _robotState = RobotStateModel.fromJson(res, prev: _robotState);
+      }
       final a = res['last_ai_a']?.toString() ?? '';
       final q = res['last_ai_q']?.toString() ?? '';
       if (a.isNotEmpty && _isAiWaiting && a != _lastAiReply) {
         _lastAiQuestion = q;
         _lastAiReply = a;
         _isAiWaiting = false;
+        _aiPollTimer?.cancel();
       }
       notifyListeners();
     }
@@ -530,7 +565,7 @@ class SupabaseService extends ChangeNotifier {
           .eq('id', 1)
           .maybeSingle();
 
-      if (res != null) {
+      if (res != null && !_isStaleIncoming(res)) {
         _robotState = RobotStateModel.fromJson(res, prev: _robotState);
         if (_robotState!.localIp.isNotEmpty) _robotLanIp = _robotState!.localIp;
         _errorMessage = null;
@@ -589,6 +624,7 @@ class SupabaseService extends ChangeNotifier {
     bool? presentationMode,
     int? presentationHoldAction,
     bool? gestureSwapDir,
+    int? sleepAlarmRepeatMin,
     bool persistToDb = true,
   }) async {
     if (!AppConfig.isConfigured || _robotState == null) return false;
@@ -617,8 +653,12 @@ class SupabaseService extends ChangeNotifier {
     }
     final newPresHold = (presentationHoldAction ?? cur.presentationHoldAction).clamp(0, 2);
     final newSwapDir = gestureSwapDir ?? cur.gestureSwapDir;
+    final newSleepAlarmMin = (sleepAlarmRepeatMin ?? cur.sleepAlarmRepeatMin).clamp(5, 10);
     final nextVer = _nextVersion();
     final opId = _nextOpId();
+
+    _lastPushVersion = nextVer;
+    _lastPushAt = DateTime.now();
 
     final encodedModeInt = RobotStateModel.encodeActiveModeInt(
       modes: cleanModes.toList(),
@@ -631,6 +671,7 @@ class SupabaseService extends ChangeNotifier {
       presentationMode: newPres,
       presentationHoldAction: newPresHold,
       gestureSwapDir: newSwapDir,
+      sleepAlarmRepeatMin: newSleepAlarmMin,
     );
 
     const stylesList = ['komik', 'ciddi', 'zeki', 'soguk', 'sevimli', 'otomatik'];
@@ -691,6 +732,7 @@ class SupabaseService extends ChangeNotifier {
       presentationMode: newPres,
       presentationHoldAction: newPresHold,
       gestureSwapDir: newSwapDir,
+      sleepAlarmRepeatMin: newSleepAlarmMin,
     );
     notifyListeners();
 
@@ -706,6 +748,7 @@ class SupabaseService extends ChangeNotifier {
       'presentation_mode': newPres,
       'presentation_hold_action': newPresHold,
       'gesture_swap_dir': newSwapDir,
+      'sleep_alarm_min': newSleepAlarmMin,
       'volume': newVol,
       'screen_brightness': newBright,
       'style_mode': styleInt,
@@ -718,7 +761,7 @@ class SupabaseService extends ChangeNotifier {
 
     // 2. Paralel: LAN HTTP (<15ms) + Supabase Realtime Broadcast (~150ms)
     unawaited(_lanHttp('POST', '/api/config', body: livePayload).then((res) {
-      if (res != null) {
+      if (res != null && !_isStaleIncoming(res)) {
         _robotState = RobotStateModel.fromJson(res, prev: _robotState);
         notifyListeners();
       }
@@ -728,19 +771,31 @@ class SupabaseService extends ChangeNotifier {
       unawaited(_liveChannel!.sendBroadcastMessage(event: 'cfg', payload: livePayload));
     }
 
-    // 3. Kalicilik icin DB yazimi (yalnizca guvenli mevcut kolonlar = hata riski sifir)
+    // 3. Kalicilik icin DB yazimi (bitmask + boolean kolonlar; V3 sutunlari yoksa core kolonlara duser)
     if (persistToDb) {
+      final baseRow = <String, dynamic>{
+        'active_mode': encodedModeInt,
+        'style_mode': styleInt,
+        'volume': newVol,
+        'screen_brightness': newBright,
+        'config_version': nextVer,
+      };
       try {
         await Supabase.instance.client.from('robot_state').update({
-          'active_mode': encodedModeInt,
-          'style_mode': styleInt,
-          'volume': newVol,
-          'screen_brightness': newBright,
-          'config_version': nextVer,
+          ...baseRow,
+          'mic_enabled': newMic,
+          'speaker_enabled': newSpk,
+          'servo_enabled': newSrv,
+          'pomodoro_work_min': newPomoW,
+          'pomodoro_break_min': newPomoB,
         }).eq('id', 1);
-      } catch (e) {
-        _errorMessage = e.toString();
-        debugPrint('DB persist warning: $e');
+      } catch (_) {
+        try {
+          await Supabase.instance.client.from('robot_state').update(baseRow).eq('id', 1);
+        } catch (e) {
+          _errorMessage = e.toString();
+          debugPrint('DB persist warning: $e');
+        }
       }
     }
     return true;
@@ -794,6 +849,9 @@ class SupabaseService extends ChangeNotifier {
   Future<bool> setCareInterval(int minutes) => _pushConfigUpdate(careIntervalMin: minutes, persistToDb: false);
 
   Future<bool> setAutoWakePc(bool enabled) => _pushConfigUpdate(autoWakePc: enabled);
+
+  Future<bool> setSleepAlarmRepeatMin(int minutes) =>
+      _pushConfigUpdate(sleepAlarmRepeatMin: minutes.clamp(5, 10));
 
   Future<bool> setPresentationSettings({
     bool? enabled,
@@ -1133,14 +1191,33 @@ class SupabaseService extends ChangeNotifier {
     _lastAiQuestion = finalText;
     _lastAiReply = '';
     _isAiWaiting = true;
+    _aiPollTimer?.cancel();
+    _aiPollTicks = 0;
     notifyListeners();
+
+    _aiPollTimer = Timer.periodic(const Duration(milliseconds: 1200), (timer) {
+      if (!_isAiWaiting) {
+        timer.cancel();
+        return;
+      }
+      _aiPollTicks++;
+      unawaited(_pollLanStateOnce());
+      if (_aiPollTicks >= 18) {
+        timer.cancel();
+        if (_isAiWaiting) {
+          _isAiWaiting = false;
+          _lastAiReply = 'Robot yanıtı zaman aşımına uğradı. Bağlantıyı kontrol edip tekrar deneyin.';
+          notifyListeners();
+        }
+      }
+    });
 
     // 1. LAN uzerinden direkt /api/ask dene
     final lanRes = await _lanHttp('POST', '/api/ask', body: {'text': finalText, 'op_id': opId});
     final lanOk = lanRes != null && lanRes['ok'] == true;
 
-    // 2. Supabase Realtime Broadcast (anlik)
-    if (_liveChannel != null) {
+    // 2. Supabase Realtime Broadcast (anlik - eger LAN zaten aldiysa ayni opId ile tekrar etmez)
+    if (!lanOk && _liveChannel != null) {
       unawaited(_liveChannel!.sendBroadcastMessage(
         event: 'ask',
         payload: {'text': finalText, 'op_id': opId},
@@ -1148,17 +1225,17 @@ class SupabaseService extends ChangeNotifier {
     }
 
     if (lanOk) {
-      // LAN uzerinden teslim edildi; DB'ye yazip robotu tekrar yormaya gerek yok
       return true;
     }
 
-    // 3. Yedek: DB pending_say uzerinden __ASK__| prefixiyle ilet (tekrar etmez, YZ cevaplar)
+    // 3. Yedek: DB pending_say uzerinden __ASK__| prefixiyle ilet
     try {
       await Supabase.instance.client.from('robot_state').update({
         'pending_say': '__ASK__|$opId|$finalText',
       }).eq('id', 1);
       return true;
     } catch (e) {
+      _aiPollTimer?.cancel();
       _isAiWaiting = false;
       _errorMessage = e.toString();
       notifyListeners();
@@ -1398,15 +1475,17 @@ class SupabaseService extends ChangeNotifier {
         if (user != null) 'user_id': user.id,
       });
 
-      demoRows.add({
-        'created_at': now.subtract(const Duration(hours: 7)).toIso8601String(),
-        'active_mode': 'sleep',
-        'pir_motion': true,
-        'distance_cm': null,
-        'event_type': 'sleep_move',
-        'note': 'Gece uyku dönme hareketi tespit edildi',
-        if (user != null) 'user_id': user.id,
-      });
+      for (int h = 7; h >= 1; h -= 2) {
+        demoRows.add({
+          'created_at': now.subtract(Duration(hours: h)).toIso8601String(),
+          'active_mode': 'sleep',
+          'pir_motion': h % 3 == 0,
+          'distance_cm': null,
+          'event_type': 'sleep_move',
+          'note': h % 3 == 0 ? 'Gece hafif dönme hareketi' : 'Sakin uyku dönemi',
+          if (user != null) 'user_id': user.id,
+        });
+      }
 
       await Supabase.instance.client.from('sensor_logs').insert(demoRows);
       await fetchSensorLogs();
@@ -1424,6 +1503,7 @@ class SupabaseService extends ChangeNotifier {
   void dispose() {
     _safetyTimer?.cancel();
     _localCountdownTimer?.cancel();
+    _aiPollTimer?.cancel();
     _liveChannel?.unsubscribe();
     _dbChannel?.unsubscribe();
     super.dispose();

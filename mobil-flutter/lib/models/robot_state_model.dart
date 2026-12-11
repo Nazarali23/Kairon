@@ -28,6 +28,7 @@ class RobotStateModel {
   final bool presentationMode;
   final int presentationHoldAction; // 0: Sunumu durdur (ESC), 1: Siyah ekran (B), 2: PC kilitle
   final bool gestureSwapDir;
+  final int sleepAlarmRepeatMin; // 5..10 dk (gece uyku modu alarm tekrari)
   final int gestureType; // 0: yok, 1: sonraki slayt, 2: onceki slayt, 3: 1sn hold
   final int gestureDtMs;
   final int gestureSeq;
@@ -78,6 +79,7 @@ class RobotStateModel {
     this.presentationMode = false,
     this.presentationHoldAction = 0,
     this.gestureSwapDir = false,
+    this.sleepAlarmRepeatMin = 5,
     this.gestureType = 0,
     this.gestureDtMs = 0,
     this.gestureSeq = 0,
@@ -128,6 +130,7 @@ class RobotStateModel {
     bool presMode = prev?.presentationMode ?? false;
     int presHoldAct = prev?.presentationHoldAction ?? 0;
     bool swapDir = prev?.gestureSwapDir ?? false;
+    int sleepAlarmMin = prev?.sleepAlarmRepeatMin ?? 5;
     int pomoW = prev?.pomodoroWorkMin ?? 25;
     int pomoB = prev?.pomodoroBreakMin ?? 5;
 
@@ -150,6 +153,8 @@ class RobotStateModel {
           presMode = (val & (1 << 23)) != 0;
           presHoldAct = (val >> 24) & 0x03;
           swapDir = (val & (1 << 26)) != 0;
+          final sar = (val >> 27) & 0x0F;
+          if (sar >= 5 && sar <= 10) sleepAlarmMin = sar;
           final pw = (val >> 11) & 0x3F;
           if (pw >= 1 && pw <= 60) pomoW = pw;
           final pb = (val >> 17) & 0x1F;
@@ -165,13 +170,23 @@ class RobotStateModel {
 
     final parsedModes = json['modes']?.toString() ?? parseActiveMode(json['active_mode']);
 
-    // Acik boolean / int alanlar varsa bitmask uzerine yazar
-    if (json['mic_enabled'] is bool) mic = json['mic_enabled'] as bool;
-    if (json['mic'] is bool) mic = json['mic'] as bool;
-    if (json['speaker_enabled'] is bool) spk = json['speaker_enabled'] as bool;
-    if (json['spk'] is bool) spk = json['spk'] as bool;
-    if (json['servo_enabled'] is bool) srv = json['servo_enabled'] as bool;
-    if (json['srv'] is bool) srv = json['srv'] as bool;
+    final bool hasBitmask = (json['active_mode'] is int) && ((json['active_mode'] as int) >= 64);
+    final bool isLiveSource = json.containsKey('up_s') ||
+        json.containsKey('op_id') ||
+        json.containsKey('mic') ||
+        json.containsKey('spk') ||
+        json.containsKey('srv');
+
+    // Acik donanim alanlari sadece bitmask olmayan eski satirlarda veya canli ESP32 paketinde kullanilir;
+    // aksi halde veritabanindaki eski boolean sutunlar bitmaski geri cevirmez!
+    if (!hasBitmask || isLiveSource) {
+      if (json['mic_enabled'] is bool) mic = json['mic_enabled'] as bool;
+      if (json['mic'] is bool) mic = json['mic'] as bool;
+      if (json['speaker_enabled'] is bool) spk = json['speaker_enabled'] as bool;
+      if (json['spk'] is bool) spk = json['spk'] as bool;
+      if (json['servo_enabled'] is bool) srv = json['servo_enabled'] as bool;
+      if (json['srv'] is bool) srv = json['srv'] as bool;
+    }
     if (json['active_mode'] is int) {
       final mv = json['active_mode'] as int;
       if (mv >= 64) {
@@ -179,7 +194,12 @@ class RobotStateModel {
         presMode = (mv & (1 << 23)) != 0;
         presHoldAct = (mv >> 24) & 0x03;
         swapDir = (mv & (1 << 26)) != 0;
+        final sar = (mv >> 27) & 0x0F;
+        if (sar >= 5 && sar <= 10) sleepAlarmMin = sar;
       }
+    }
+    if (json['sleep_alarm_min'] is num) {
+      sleepAlarmMin = (json['sleep_alarm_min'] as num).toInt().clamp(5, 10);
     }
     if (json['auto_wake_pc'] is bool) autoWake = json['auto_wake_pc'] as bool;
     if (json['presentation_mode'] is bool) presMode = json['presentation_mode'] as bool;
@@ -226,6 +246,7 @@ class RobotStateModel {
       presentationMode: presMode,
       presentationHoldAction: presHoldAct,
       gestureSwapDir: swapDir,
+      sleepAlarmRepeatMin: sleepAlarmMin,
       gestureType: (json['gesture_type'] as num?)?.toInt() ??
           (json['g_type'] as num?)?.toInt() ??
           prev?.gestureType ??
@@ -284,6 +305,7 @@ class RobotStateModel {
     bool presentationMode = false,
     int presentationHoldAction = 0,
     bool gestureSwapDir = false,
+    int sleepAlarmRepeatMin = 5,
   }) {
     final clean = modes.toSet();
     if (clean.isEmpty) clean.add('normal');
@@ -303,6 +325,7 @@ class RobotStateModel {
     if (presentationMode) val |= (1 << 23);
     val |= (presentationHoldAction.clamp(0, 2) & 0x03) << 24;
     if (gestureSwapDir) val |= (1 << 26);
+    val |= (sleepAlarmRepeatMin.clamp(5, 10) & 0x0F) << 27;
     return val;
   }
 
@@ -320,6 +343,7 @@ class RobotStateModel {
     bool? presentationMode,
     int? presentationHoldAction,
     bool? gestureSwapDir,
+    int? sleepAlarmRepeatMin,
     int? gestureType,
     int? gestureDtMs,
     int? gestureSeq,
@@ -366,6 +390,7 @@ class RobotStateModel {
       presentationMode: presentationMode ?? this.presentationMode,
       presentationHoldAction: presentationHoldAction ?? this.presentationHoldAction,
       gestureSwapDir: gestureSwapDir ?? this.gestureSwapDir,
+      sleepAlarmRepeatMin: sleepAlarmRepeatMin ?? this.sleepAlarmRepeatMin,
       gestureType: gestureType ?? this.gestureType,
       gestureDtMs: gestureDtMs ?? this.gestureDtMs,
       gestureSeq: gestureSeq ?? this.gestureSeq,

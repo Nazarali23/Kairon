@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -89,16 +90,27 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
         Color bg = const Color(0xFF00E5FF);
         if (alert.kind == 'guard' || alert.kind == 'alarm') {
           bg = Colors.redAccent;
+          HapticFeedback.heavyImpact();
+          SystemSound.play(SystemSoundType.alert);
         } else if (alert.kind == 'posture') {
           bg = Colors.deepOrangeAccent;
+          HapticFeedback.mediumImpact();
         } else if (alert.kind == 'care' || alert.kind == 'pomodoro') {
           bg = Colors.greenAccent;
         }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: bg,
-            duration: const Duration(seconds: 5),
+            duration: const Duration(seconds: 6),
             behavior: SnackBarBehavior.floating,
+            action: SnackBarAction(
+              label: 'Aç',
+              textColor: Colors.black,
+              onPressed: () {
+                if (!mounted) return;
+                setState(() => _currentIndex = alert.kind == 'alarm' ? 2 : 4);
+              },
+            ),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -122,33 +134,41 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
         onDestinationSelected: (index) {
           setState(() => _currentIndex = index);
         },
-        destinations: const [
-          NavigationDestination(
+        destinations: [
+          const NavigationDestination(
             icon: Icon(Icons.dashboard_outlined),
             selectedIcon: Icon(Icons.dashboard, color: Color(0xFF00E5FF)),
             label: 'Panel',
           ),
-          NavigationDestination(
+          const NavigationDestination(
             icon: Icon(Icons.tune_outlined),
             selectedIcon: Icon(Icons.tune, color: Color(0xFF00E5FF)),
             label: 'Modlar',
           ),
-          NavigationDestination(
+          const NavigationDestination(
             icon: Icon(Icons.alarm_outlined),
             selectedIcon: Icon(Icons.alarm, color: Color(0xFF00E5FF)),
             label: 'Alarmlar',
           ),
-          NavigationDestination(
+          const NavigationDestination(
             icon: Icon(Icons.show_chart_outlined),
             selectedIcon: Icon(Icons.show_chart, color: Color(0xFF00E5FF)),
             label: 'Telemetri',
           ),
           NavigationDestination(
-            icon: Icon(Icons.inbox_outlined),
-            selectedIcon: Icon(Icons.inbox, color: Color(0xFF00E5FF)),
+            icon: Badge(
+              isLabelVisible: service.unreadInboxCount > 0,
+              label: Text('${service.unreadInboxCount}'),
+              child: const Icon(Icons.inbox_outlined),
+            ),
+            selectedIcon: Badge(
+              isLabelVisible: service.unreadInboxCount > 0,
+              label: Text('${service.unreadInboxCount}'),
+              child: const Icon(Icons.inbox, color: Color(0xFF00E5FF)),
+            ),
             label: 'Özetler',
           ),
-          NavigationDestination(
+          const NavigationDestination(
             icon: Icon(Icons.settings_outlined),
             selectedIcon: Icon(Icons.settings, color: Color(0xFF00E5FF)),
             label: 'Ayarlar',

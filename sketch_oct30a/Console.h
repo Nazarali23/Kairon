@@ -188,15 +188,15 @@ String runConsoleCommand(String s) {
       return "1 sn hold aksiyonu guncellendi.";
     }
     if (a.startsWith("test")) {
-      int code = 1, gt = 1, ch = 4;
-      if (a.indexOf("prev") >= 0 || a.indexOf("geri") >= 0) { code = 2; gt = 2; ch = 5; }
-      else if (a.indexOf("lock") >= 0 || a.indexOf("kilit") >= 0) { code = 5; gt = 3; ch = 6; }
-      else if (a.indexOf("black") >= 0 || a.indexOf("siyah") >= 0) { code = 4; gt = 3; ch = 6; }
-      else if (a.indexOf("stop") >= 0 || a.indexOf("dur") >= 0) { code = 3; gt = 3; ch = 6; }
+      int code = 1, gt = 1;
+      if (a.indexOf("prev") >= 0 || a.indexOf("geri") >= 0) { code = 2; gt = 2; }
+      else if (a.indexOf("lock") >= 0 || a.indexOf("kilit") >= 0) { code = 5; gt = 3; }
+      else if (a.indexOf("black") >= 0 || a.indexOf("siyah") >= 0) { code = 4; gt = 3; }
+      else if (a.indexOf("stop") >= 0 || a.indexOf("dur") >= 0) { code = 3; gt = 3; }
       gestureLastType = gt; gestureLastDeltaMs = (gt == 3) ? 1000 : 120;
       gestureLastEventMs = millis(); gestureSeq++;
       pendingGestureDtMs = (int)gestureLastDeltaMs;
-      pendingGestureCode = code; pendingGestureChime = ch;
+      pendingGestureCode = code;
       if (cloudTask) xTaskNotifyGive(cloudTask);
       return "Test gesture gonderildi (" + a + ").";
     }

@@ -71,13 +71,15 @@ BEGIN
 EXCEPTION WHEN OTHERS THEN NULL;
 END $$;
 
--- 5. Varsayilan degerleri guncelle
+-- 5. Varsayilan degerleri guncelle ve takili komutlari temizle
 UPDATE robot_state
 SET
+  active_mode = COALESCE(NULLIF(active_mode, 0), 65),
   mic_enabled = COALESCE(mic_enabled, true),
   speaker_enabled = COALESCE(speaker_enabled, true),
   servo_enabled = COALESCE(servo_enabled, true),
   pomodoro_work_min = COALESCE(pomodoro_work_min, 25),
   pomodoro_break_min = COALESCE(pomodoro_break_min, 5),
-  local_ip = COALESCE(local_ip, '')
+  local_ip = COALESCE(local_ip, ''),
+  pending_say = ''
 WHERE id = 1;

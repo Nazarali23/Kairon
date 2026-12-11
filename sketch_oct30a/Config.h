@@ -123,14 +123,20 @@ unsigned long lastPcSeenMs = 0;
 volatile bool presentationMode = false;
 volatile uint8_t presentationHoldAction = 0; // 0: Sunumu durdur (ESC), 1: Siyah ekran (B), 2: PC kilitle
 volatile bool gestureSwapDir = false;
+volatile uint8_t sleepAlarmRepeatMin = 5;    // Uyku modunda alarm tekrar suresi (5..10 dk)
 volatile int gestureLastType = 0;          // 0: yok, 1: sonraki slayt, 2: onceki slayt, 3: 1sn basili (hold)
 volatile int gestureLastDeltaMs = 0;
 volatile unsigned long gestureLastEventMs = 0;
 volatile uint32_t gestureSeq = 0;
 volatile int pendingGestureCode = 0;       // Core 1 -> Core 0: 1=next, 2=prev, 3=stop, 4=black, 5=lock
 volatile int pendingGestureDtMs = 0;
-volatile int pendingGestureChime = 0;      // Core 1 loopTask kisa sesli onay (4,5,6)
-volatile bool gestureLogPending = false;
+volatile bool activeAlarmOpen = false;     // Aktif (kapatilmamis) hatirlatici/alarm var mi
+SemaphoreHandle_t rtEvtMutex = nullptr;
+volatile bool rtNeedAiReply = false;
+String rtGuardPayload = "";
+String rtAlarmPayload = "";
+String rtGesturePayload = "";
+inline void queueSafeRtBroadcast(uint8_t kind, const String& payload);
 
 inline bool isModeActive(const char* m) {
   if (!m || !m[0]) return false;
@@ -164,6 +170,7 @@ inline int encodeActiveModesToInt() {
   if (presentationMode) val |= (1 << 23);
   val |= (((int)presentationHoldAction & 0x03) << 24);
   if (gestureSwapDir) val |= (1 << 26);
+  val |= ((constrain((int)sleepAlarmRepeatMin, 5, 10) & 0x0F) << 27);
   return val;
 }
 
@@ -189,6 +196,8 @@ inline void updateActiveModesFromInt(int val) {
     presentationMode = ((val & (1 << 23)) != 0);
     presentationHoldAction = (uint8_t)((val >> 24) & 0x03);
     gestureSwapDir = ((val & (1 << 26)) != 0);
+    int sar = (val >> 27) & 0x0F;
+    if (sar >= 5 && sar <= 10) sleepAlarmRepeatMin = (uint8_t)sar;
   } else {
     // Tekil Mod / Legacy
     switch (val) {
@@ -237,13 +246,13 @@ volatile uint32_t aiReplySeq = 0;
 // Coklu kanal (LAN + Realtime + DB) cift calisma onleyici op_id tamponu
 inline bool markOpIdHandled(const String& opId) {
   if (!opId.length()) return true;
-  static String seenOps[8];
+  static String seenOps[16];
   static int seenPos = 0;
-  for (int i = 0; i < 8; i++) {
+  for (int i = 0; i < 16; i++) {
     if (seenOps[i] == opId) return false; // zaten islendi
   }
   seenOps[seenPos] = opId;
-  seenPos = (seenPos + 1) % 8;
+  seenPos = (seenPos + 1) % 16;
   return true;
 }
 
@@ -255,7 +264,20 @@ void saveHwConfigLocal();
 void loadHwConfigLocal();
 void realtimeBroadcastEvent(const String& eventName, const String& jsonPayload);
 void realtimePauseForVoice();
+void realtimeResumeAfterVoice();
 void notifyModesChanged();
+
+inline void queueSafeRtBroadcast(uint8_t kind, const String& payload) {
+  if (!rtEvtMutex) rtEvtMutex = xSemaphoreCreateMutex();
+  if (rtEvtMutex && xSemaphoreTake(rtEvtMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+    if (kind == 1) rtNeedAiReply = true;
+    else if (kind == 2) rtGuardPayload = payload;
+    else if (kind == 3) rtAlarmPayload = payload;
+    else if (kind == 4) rtGesturePayload = payload;
+    xSemaphoreGive(rtEvtMutex);
+  }
+  if (cloudTask) xTaskNotifyGive(cloudTask);
+}
 
 // ---- Mikrofon ayarlari ----
 const unsigned long SLEEP_AFTER_MS = 5UL * 60UL * 1000UL;
