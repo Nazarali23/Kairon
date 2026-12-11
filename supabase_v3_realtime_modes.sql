@@ -10,14 +10,29 @@ ALTER TABLE robot_state ADD COLUMN IF NOT EXISTS pomodoro_work_min int DEFAULT 2
 ALTER TABLE robot_state ADD COLUMN IF NOT EXISTS pomodoro_break_min int DEFAULT 5;
 ALTER TABLE robot_state ADD COLUMN IF NOT EXISTS local_ip text DEFAULT '';
 
--- 2. pc_agent_state tablosuna LAN IP ve port bilgisi
+-- 2. pc_agent_state tablosuna LAN IP, port ve Wake-on-LAN MAC adresi
 ALTER TABLE pc_agent_state ADD COLUMN IF NOT EXISTS local_ip text DEFAULT '';
 ALTER TABLE pc_agent_state ADD COLUMN IF NOT EXISTS local_port int DEFAULT 8765;
+ALTER TABLE pc_agent_state ADD COLUMN IF NOT EXISTS mac_address text DEFAULT '';
 
--- 3. app_inbox ve sensor_logs RLS guvencesi (robot anon ile alert/log yazabilsin)
+-- 3. app_inbox ve pc_commands RLS guvencesi
 ALTER TABLE app_inbox ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS app_inbox_anon_insert ON app_inbox;
 CREATE POLICY app_inbox_anon_insert ON app_inbox FOR INSERT TO anon WITH CHECK (true);
+
+ALTER TABLE pc_commands ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pc_commands_auth_select ON pc_commands;
+CREATE POLICY pc_commands_auth_select ON pc_commands
+  FOR SELECT TO authenticated USING (user_id = auth.uid() OR user_id IS NULL);
+DROP POLICY IF EXISTS pc_commands_auth_insert ON pc_commands;
+CREATE POLICY pc_commands_auth_insert ON pc_commands
+  FOR INSERT TO authenticated WITH CHECK (user_id = auth.uid() OR user_id IS NULL);
+DROP POLICY IF EXISTS pc_commands_auth_update ON pc_commands;
+CREATE POLICY pc_commands_auth_update ON pc_commands
+  FOR UPDATE TO authenticated USING (user_id = auth.uid() OR user_id IS NULL);
+DROP POLICY IF EXISTS pc_commands_auth_delete ON pc_commands;
+CREATE POLICY pc_commands_auth_delete ON pc_commands
+  FOR DELETE TO authenticated USING (user_id = auth.uid() OR user_id IS NULL);
 
 -- 4. Realtime yayinina tum kritik tablolari ekle
 DO $$

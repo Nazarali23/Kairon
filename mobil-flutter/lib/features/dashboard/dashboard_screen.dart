@@ -4,6 +4,7 @@ import '../../services/supabase_service.dart';
 import '../../services/auth_service.dart';
 import '../pairing/pairing_dialog.dart';
 import '../console/console_modal.dart';
+import '../modes/pc_power_card.dart';
 import '../../core/constants.dart';
 
 class DashboardScreen extends StatefulWidget {
@@ -135,6 +136,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             onPressed: () {
               service.fetchRobotState();
               service.fetchPcState();
+              service.fetchPcCommands();
             },
           ),
           IconButton(
@@ -153,6 +155,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 children: [
                   // Durum Rozetleri (Robot, Oda, PC)
                   _buildStatusBadges(state, service.isPcOnline),
+                  const SizedBox(height: 12),
+
+                  // PC Guc (Wake-on-LAN) ve Offline Gorev Kuyrugu Hizli Karti
+                  _buildPcQuickBar(service, state),
                   const SizedBox(height: 16),
 
                   // Kairon IDE Test Terminali Hızlı Buton & Durum Kartı
@@ -216,6 +222,142 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildPcQuickBar(SupabaseService service, dynamic state) {
+    final pendingCount = service.pcCommands
+        .where((c) => (c['status']?.toString().toLowerCase() ?? 'pending') == 'pending')
+        .length;
+    final pcMac = service.pcMac;
+    final isOnline = service.isPcOnline;
+
+    return Card(
+      color: const Color(0xFF101827),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: (isOnline ? Colors.cyanAccent : Colors.amberAccent).withAlpha(55),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: (isOnline ? Colors.cyanAccent : Colors.amberAccent).withAlpha(28),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    isOnline ? Icons.computer : Icons.power_settings_new,
+                    color: isOnline ? Colors.cyanAccent : Colors.amberAccent,
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        isOnline ? 'PC Güç & Kuyruk • Çevrimiçi' : 'PC Kapalı / Uyku Modu',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        pcMac.isNotEmpty ? 'WoL MAC: $pcMac' : 'Offline Kuyruk & Wake-on-LAN hazır',
+                        style: const TextStyle(fontSize: 11, color: Colors.white70),
+                      ),
+                    ],
+                  ),
+                ),
+                if (pendingCount > 0)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.amberAccent.withAlpha(30),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.amberAccent.withAlpha(110)),
+                    ),
+                    child: Text(
+                      '$pendingCount Bekliyor',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.amberAccent),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final res = await service.wakePc();
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(res['message']?.toString() ?? 'WoL gönderildi'),
+                          backgroundColor: res['ok'] == true ? const Color(0xFF0E7490) : Colors.redAccent,
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.power_settings_new, size: 16),
+                    label: const Text('Uyandır (WoL)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.amberAccent,
+                      side: BorderSide(color: Colors.amberAccent.withAlpha(140)),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: () {
+                      showModalBottomSheet(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: const Color(0xFF0F1623),
+                        shape: const RoundedRectangleBorder(
+                          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+                        ),
+                        builder: (ctx) {
+                          return Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              16,
+                              16,
+                              16,
+                              MediaQuery.of(ctx).viewInsets.bottom + 18,
+                            ),
+                            child: const SingleChildScrollView(
+                              child: PcPowerSection(showHeader: true),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                    icon: const Icon(Icons.playlist_add, size: 16),
+                    label: Text(
+                      pendingCount > 0 ? 'Kuyruk ($pendingCount)' : 'Görev Bırak',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF2196F3),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 

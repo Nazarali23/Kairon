@@ -37,6 +37,11 @@ class SupabaseService extends ChangeNotifier {
   bool _realtimeJoined = false;
   String _robotLanIp = '';
   String _pcLanHost = '';
+  String _pcMac = '';
+  String _pcName = '';
+  List<Map<String, dynamic>> _pcCommands = [];
+  bool _isPcCommandsLoading = false;
+  String _lastPcNotice = '';
 
   String _lastAiQuestion = '';
   String _lastAiReply = '';
@@ -60,6 +65,12 @@ class SupabaseService extends ChangeNotifier {
   bool get isRealtimeConnected => _realtimeJoined;
   bool get isLanConnected => _robotLanIp.isNotEmpty;
   String get robotLanIp => _robotLanIp;
+  String get pcMac => _pcMac;
+  String get pcName => _pcName;
+  String get pcLanHost => _pcLanHost;
+  List<Map<String, dynamic>> get pcCommands => _pcCommands;
+  bool get isPcCommandsLoading => _isPcCommandsLoading;
+  String get lastPcNotice => _lastPcNotice;
 
   String get lastAiQuestion => _lastAiQuestion;
   String get lastAiReply => _lastAiReply;
@@ -81,6 +92,45 @@ class SupabaseService extends ChangeNotifier {
 
   SupabaseService() {
     init();
+  }
+
+  String _normalizeMac(String raw) {
+    final hex = raw.replaceAll(RegExp(r'[^0-9A-Fa-f]'), '').toUpperCase();
+    if (hex.length != 12) return '';
+    return List.generate(6, (i) => hex.substring(i * 2, i * 2 + 2)).join(':');
+  }
+
+  void _parsePcMeta({
+    String? pcNameRaw,
+    String? localIpRaw,
+    int? localPortRaw,
+    String? macRaw,
+  }) {
+    final cleanIp = (localIpRaw ?? '').trim();
+    final port = localPortRaw ?? 8765;
+    if (cleanIp.isNotEmpty) {
+      _pcLanHost = '$cleanIp:$port';
+    }
+    final cleanMac = _normalizeMac(macRaw ?? '');
+    if (cleanMac.isNotEmpty) {
+      _pcMac = cleanMac;
+    }
+    final nameStr = (pcNameRaw ?? '').trim();
+    if (nameStr.contains('|')) {
+      final parts = nameStr.split('|');
+      if (parts.isNotEmpty && parts[0].trim().isNotEmpty) {
+        _pcName = parts[0].trim();
+      }
+      if (parts.length > 1 && cleanIp.isEmpty && parts[1].trim().isNotEmpty) {
+        _pcLanHost = '${parts[1].trim()}:$port';
+      }
+      if (parts.length > 2 && cleanMac.isEmpty) {
+        final m = _normalizeMac(parts[2]);
+        if (m.isNotEmpty) _pcMac = m;
+      }
+    } else if (nameStr.isNotEmpty) {
+      _pcName = nameStr;
+    }
   }
 
   String _nextOpId() => 'mob_${DateTime.now().microsecondsSinceEpoch}';
@@ -105,6 +155,7 @@ class SupabaseService extends ChangeNotifier {
       await Future.wait([
         fetchRobotState(),
         fetchPcState(),
+        fetchPcCommands(),
         fetchReminders(),
         fetchInbox(),
         fetchSensorLogs(),
@@ -131,6 +182,7 @@ class SupabaseService extends ChangeNotifier {
         if (!_realtimeJoined) {
           fetchRobotState();
           fetchPcState();
+          fetchPcCommands();
         } else {
           // Realtime canliysa bile UI'daki isOnline suresi tazelensin & LAN'i dogrula
           unawaited(_pollLanStateOnce());
@@ -160,6 +212,8 @@ class SupabaseService extends ChangeNotifier {
           callback: (payload) {
             final ip = payload['ip']?.toString() ?? '';
             if (ip.isNotEmpty && ip != '0.0.0.0') _robotLanIp = ip;
+            final pm = _normalizeMac(payload['pc_mac']?.toString() ?? '');
+            if (pm.isNotEmpty) _pcMac = pm;
             if (_robotState != null) {
               _robotState = RobotStateModel.fromJson(payload, prev: _robotState);
               notifyListeners();
@@ -265,13 +319,68 @@ class SupabaseService extends ChangeNotifier {
         .onBroadcast(
           event: 'pc_hello',
           callback: (payload) {
-            final ip = payload['ip']?.toString() ?? '';
-            final port = (payload['port'] as num?)?.toInt() ?? 8765;
-            if (ip.isNotEmpty) {
-              _pcLanHost = '$ip:$port';
-              _isPcOnline = true;
-              notifyListeners();
+            _parsePcMeta(
+              pcNameRaw: payload['pc_name']?.toString(),
+              localIpRaw: payload['ip']?.toString(),
+              localPortRaw: (payload['port'] as num?)?.toInt(),
+              macRaw: payload['mac']?.toString(),
+            );
+            _isPcOnline = true;
+            notifyListeners();
+            unawaited(fetchPcCommands());
+          },
+        )
+        .onBroadcast(
+          event: 'wol_sent',
+          callback: (payload) {
+            final ok = payload['ok'] == true;
+            final msg = payload['msg']?.toString() ??
+                (ok ? 'Robot PC\'ye Wake-on-LAN paketi gönderdi.' : 'Robot WoL paketi gönderemedi.');
+            _lastPcNotice = msg;
+            _pendingAlerts.add(LiveAlertEvent(
+              title: ok ? 'Bilgisayar Uyandırılıyor' : 'Wake-on-LAN Hatası',
+              body: msg,
+              kind: 'office',
+            ));
+            notifyListeners();
+          },
+        )
+        .onBroadcast(
+          event: 'pc_task_update',
+          callback: (payload) {
+            final id = payload['id']?.toString() ?? '';
+            final st = payload['status']?.toString() ?? 'done';
+            final res = payload['result']?.toString() ?? '';
+            final utt = payload['utterance']?.toString() ?? '';
+            if (id.isNotEmpty) {
+              final idx = _pcCommands.indexWhere((c) => c['id']?.toString() == id);
+              if (idx >= 0) {
+                _pcCommands[idx] = {
+                  ..._pcCommands[idx],
+                  'status': st,
+                  if (res.isNotEmpty) 'result': res,
+                };
+              } else if (utt.isNotEmpty) {
+                _pcCommands.insert(0, {
+                  'id': id,
+                  'utterance': utt,
+                  'status': st,
+                  'result': res,
+                  'created_at': DateTime.now().toUtc().toIso8601String(),
+                });
+              }
             }
+            if (st == 'done' && res.isNotEmpty) {
+              _lastPcNotice = res;
+              _pendingAlerts.add(LiveAlertEvent(
+                title: 'Kuyruktaki PC Görevi Tamamlandı',
+                body: res,
+                kind: 'office',
+              ));
+            }
+            notifyListeners();
+            unawaited(fetchPcCommands());
+            unawaited(fetchInbox());
           },
         )
         .subscribe((status, [error]) {
@@ -325,9 +434,21 @@ class SupabaseService extends ChangeNotifier {
             final rec = payload.newRecord;
             if (rec.isNotEmpty) {
               _isPcOnline = rec['online'] == true;
+              _parsePcMeta(
+                pcNameRaw: rec['pc_name']?.toString(),
+                localIpRaw: rec['local_ip']?.toString(),
+                localPortRaw: (rec['local_port'] as num?)?.toInt(),
+                macRaw: rec['mac_address']?.toString(),
+              );
               notifyListeners();
             }
           },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'pc_commands',
+          callback: (_) => fetchPcCommands(),
         )
         .subscribe();
   }
@@ -370,6 +491,8 @@ class SupabaseService extends ChangeNotifier {
   Future<void> _pollLanStateOnce() async {
     final res = await _lanHttp('GET', '/api/state');
     if (res != null && _robotState != null) {
+      final pm = _normalizeMac(res['pc_mac']?.toString() ?? '');
+      if (pm.isNotEmpty) _pcMac = pm;
       _robotState = RobotStateModel.fromJson(res, prev: _robotState);
       final a = res['last_ai_a']?.toString() ?? '';
       final q = res['last_ai_q']?.toString() ?? '';
@@ -412,10 +535,16 @@ class SupabaseService extends ChangeNotifier {
           .maybeSingle();
 
       if (res != null) {
+        _parsePcMeta(
+          pcNameRaw: res['pc_name']?.toString(),
+          localIpRaw: res['local_ip']?.toString(),
+          localPortRaw: (res['local_port'] as num?)?.toInt(),
+          macRaw: res['mac_address']?.toString(),
+        );
         final lastSeen = DateTime.tryParse(res['last_seen'] ?? '');
         if (lastSeen != null) {
           final diff = DateTime.now().toUtc().difference(lastSeen).inSeconds;
-          _isPcOnline = (res['online'] == true) && diff < 60;
+          _isPcOnline = (res['online'] == true) && diff < 75;
         } else {
           _isPcOnline = false;
         }
@@ -440,6 +569,7 @@ class SupabaseService extends ChangeNotifier {
     int? careIntervalMin,
     String? pomodoroCmd,
     bool? recalibrateSonar,
+    bool? autoWakePc,
     bool persistToDb = true,
   }) async {
     if (!AppConfig.isConfigured || _robotState == null) return false;
@@ -458,6 +588,7 @@ class SupabaseService extends ChangeNotifier {
     final newPomoW = (pomodoroWorkMin ?? cur.pomodoroWorkMin).clamp(1, 60);
     final newPomoB = (pomodoroBreakMin ?? cur.pomodoroBreakMin).clamp(1, 30);
     final newCare = (careIntervalMin ?? cur.careIntervalMin).clamp(5, 180);
+    final newAutoWake = autoWakePc ?? cur.autoWakePc;
     final nextVer = _nextVersion();
     final opId = _nextOpId();
 
@@ -468,6 +599,7 @@ class SupabaseService extends ChangeNotifier {
       servoEnabled: newSrv,
       pomodoroWorkMin: newPomoW,
       pomodoroBreakMin: newPomoB,
+      autoWakePc: newAutoWake,
     );
 
     const stylesList = ['komik', 'ciddi', 'zeki', 'soguk', 'sevimli', 'otomatik'];
@@ -520,6 +652,7 @@ class SupabaseService extends ChangeNotifier {
       pomodoroRemSec: nextRem,
       pomodoroPaused: nextPaused,
       careIntervalMin: newCare,
+      autoWakePc: newAutoWake,
     );
     notifyListeners();
 
@@ -531,6 +664,7 @@ class SupabaseService extends ChangeNotifier {
       'mic_enabled': newMic,
       'speaker_enabled': newSpk,
       'servo_enabled': newSrv,
+      'auto_wake_pc': newAutoWake,
       'volume': newVol,
       'screen_brightness': newBright,
       'style_mode': styleInt,
@@ -618,6 +752,8 @@ class SupabaseService extends ChangeNotifier {
 
   Future<bool> setCareInterval(int minutes) => _pushConfigUpdate(careIntervalMin: minutes, persistToDb: false);
 
+  Future<bool> setAutoWakePc(bool enabled) => _pushConfigUpdate(autoWakePc: enabled);
+
   Future<bool> recalibrateSonar() => _pushConfigUpdate(recalibrateSonar: true, persistToDb: false);
 
   Future<bool> setStyleMode(String style) => _pushConfigUpdate(styleMode: style);
@@ -656,11 +792,131 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
-  /// PC Ajanina Dogrudan Otonom Gorev Ilet (/ajan-yap)
-  Future<bool> sendPcCommand(String utterance) async {
-    if (!AppConfig.isConfigured) return false;
+  /// Kuyruktaki ve son PC görevlerini çeker
+  Future<void> fetchPcCommands() async {
+    if (!AppConfig.isConfigured) return;
+    _isPcCommandsLoading = true;
+    notifyListeners();
+    try {
+      final res = await Supabase.instance.client
+          .from('pc_commands')
+          .select()
+          .order('created_at', ascending: false)
+          .limit(20);
+      _pcCommands = List<Map<String, dynamic>>.from(res as List);
+    } catch (e) {
+      debugPrint('fetchPcCommands info/RLS: $e');
+    } finally {
+      _isPcCommandsLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Bekleyen kuyruk görevini iptal et / sil
+  Future<bool> cancelPcCommand(String id) async {
+    if (!AppConfig.isConfigured || id.isEmpty) return false;
+    try {
+      await Supabase.instance.client.from('pc_commands').delete().eq('id', id);
+      _pcCommands.removeWhere((c) => c['id']?.toString() == id);
+      notifyListeners();
+      return true;
+    } catch (e) {
+      debugPrint('cancelPcCommand error: $e');
+      return false;
+    }
+  }
+
+  Future<bool> _sendDirectLanWol(String mac) async {
+    if (kIsWeb) return false;
+    final cleanHex = mac.replaceAll(RegExp(r'[^0-9A-Fa-f]'), '');
+    if (cleanHex.length != 12) return false;
+    final macBytes = List<int>.generate(
+      6,
+      (i) => int.parse(cleanHex.substring(i * 2, i * 2 + 2), radix: 16),
+    );
+    final packet = <int>[...List.filled(6, 0xFF)];
+    for (int i = 0; i < 16; i++) {
+      packet.addAll(macBytes);
+    }
+
+    final targets = <String>{'255.255.255.255'};
+    final knownHost = _pcLanHost.split(':').first;
+    final hostParts = (knownHost.isNotEmpty ? knownHost : _robotLanIp).split('.');
+    if (hostParts.length == 4) {
+      targets.add('${hostParts[0]}.${hostParts[1]}.${hostParts[2]}.255');
+    }
+
+    RawDatagramSocket? sock;
+    bool sentAny = false;
+    try {
+      sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      sock.broadcastEnabled = true;
+      for (final ip in targets) {
+        final addr = InternetAddress.tryParse(ip);
+        if (addr == null) continue;
+        for (final port in const [9, 7]) {
+          final n = sock.send(packet, addr, port);
+          if (n > 0) sentAny = true;
+        }
+      }
+    } catch (e) {
+      debugPrint('Direct WoL error: $e');
+    } finally {
+      sock?.close();
+    }
+    return sentAny;
+  }
+
+  /// Bilgisayari Yerel Ag (UDP Magic Packet + Robot LAN HTTP + Realtime Broadcast) uzerinden uyandir
+  Future<Map<String, dynamic>> wakePc({String? targetMac}) async {
+    final mac = _normalizeMac((targetMac != null && targetMac.isNotEmpty) ? targetMac : _pcMac);
+    if (mac.isEmpty) {
+      const msg = 'PC MAC adresi henüz öğrenilemedi. PC ajanını en az bir kez bağlayın.';
+      _lastPcNotice = msg;
+      notifyListeners();
+      return {'ok': false, 'message': msg};
+    }
+
+    final opId = _nextOpId();
+    final directFut = _sendDirectLanWol(mac);
+    final robotLanFut = _lanHttp('POST', '/api/wol', body: {'mac': mac, 'op_id': opId});
+
+    if (_liveChannel != null) {
+      unawaited(_liveChannel!.sendBroadcastMessage(
+        event: 'wake_pc',
+        payload: {'mac': mac, 'op_id': opId},
+      ));
+    }
+
+    final results = await Future.wait([directFut, robotLanFut]);
+    final directOk = results[0] == true;
+    final robotRes = results[1] as Map<String, dynamic>?;
+    final robotOk = robotRes != null && robotRes['ok'] == true;
+
+    if (robotOk || directOk || _realtimeJoined) {
+      final msg = robotOk
+          ? (robotRes['output']?.toString() ?? 'Robot ve yerel ağ üzerinden WoL gönderildi ($mac).')
+          : 'Wake-on-LAN sihirli paketi ($mac) yerel ağa/robota gönderildi.';
+      _lastPcNotice = msg;
+      notifyListeners();
+      return {'ok': true, 'message': msg};
+    }
+
+    const failMsg = 'Ne robot canlı bağlantısı ne de yerel ağ UDP paketi gönderilemedi.';
+    _lastPcNotice = failMsg;
+    notifyListeners();
+    return {'ok': false, 'message': failMsg};
+  }
+
+  /// PC Ajanina Otonom Gorev Ilet veya Kapaliysa Kuyruga Ekle
+  Future<Map<String, dynamic>> sendPcCommandDetailed(String utterance) async {
+    if (!AppConfig.isConfigured) {
+      return {'ok': false, 'mode': 'error', 'message': 'Supabase yapılandırılmadı.'};
+    }
     final cleanUtt = utterance.trim();
-    if (cleanUtt.isEmpty) return false;
+    if (cleanUtt.isEmpty) {
+      return {'ok': false, 'mode': 'error', 'message': 'Komut boş olamaz.'};
+    }
     final user = Supabase.instance.client.auth.currentUser;
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final nonce = 'mob_${DateTime.now().microsecondsSinceEpoch}';
@@ -683,7 +939,11 @@ class SupabaseService extends ChangeNotifier {
         })));
         final resp = await req.close().timeout(const Duration(milliseconds: 900));
         if (resp.statusCode >= 200 && resp.statusCode < 300) {
-          return true;
+          const msg = 'Görev doğrudan LAN üzerinden PC ajanına (<15ms) iletildi.';
+          _lastPcNotice = msg;
+          notifyListeners();
+          unawaited(fetchPcCommands());
+          return {'ok': true, 'mode': 'lan', 'message': msg};
         }
       } catch (_) {
       } finally {
@@ -691,7 +951,7 @@ class SupabaseService extends ChangeNotifier {
       }
     }
 
-    // 2. Supabase (PC ajani Realtime WebSocket ile aninda alir)
+    // 2. Supabase Offline Kuyruk / Realtime (PC aciksa aninda, kapaliysa acilinca calisir)
     try {
       final payload = {
         'kind': 'task',
@@ -703,11 +963,44 @@ class SupabaseService extends ChangeNotifier {
         if (user != null) 'user_id': user.id,
       };
       await Supabase.instance.client.from('pc_commands').insert(payload);
-      return true;
+
+      _pcCommands.insert(0, {
+        ...payload,
+        'id': nonce,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      });
+
+      final autoWake = _robotState?.autoWakePc == true;
+      String msg;
+      String mode;
+      if (!_isPcOnline && autoWake && _pcMac.isNotEmpty) {
+        await wakePc();
+        mode = 'queued_wol';
+        msg = 'PC kapalı/uykuda. Görev kuyruğa eklendi ve WoL ile PC uyandırılıyor ($_pcMac)...';
+      } else if (!_isPcOnline) {
+        mode = 'queued';
+        msg = 'PC kapalı/uykuda. Görev kuyruğa eklendi; bilgisayar açıldığında otomatik işlenecek.';
+      } else {
+        mode = 'realtime';
+        msg = 'Görev Realtime kuyruğuna iletildi; PC ajanı işliyor.';
+      }
+      _lastPcNotice = msg;
+      notifyListeners();
+      unawaited(fetchPcCommands());
+      return {'ok': true, 'mode': mode, 'message': msg};
     } catch (e) {
       debugPrint('sendPcCommand error: $e');
-      return false;
+      final errMsg = 'Görev gönderilemedi: $e';
+      _lastPcNotice = errMsg;
+      notifyListeners();
+      return {'ok': false, 'mode': 'error', 'message': errMsg};
     }
+  }
+
+  /// Eski imza ile geriye donuk uyumlu yardimci
+  Future<bool> sendPcCommand(String utterance) async {
+    final res = await sendPcCommandDetailed(utterance);
+    return res['ok'] == true;
   }
 
   /// Konsol Ciktisini Temizle

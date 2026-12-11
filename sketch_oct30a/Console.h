@@ -180,6 +180,12 @@ String runConsoleCommand(String s) {
   }
 
   // PC Ajanina Otonom Gorev Emretme (/ajan-yap)
+  if (s == "/wake" || s.startsWith("/wake ") || s == "/wol" || s.startsWith("/wol ")) {
+    int sp = s.indexOf(' ');
+    String mac = (sp > 0) ? s.substring(sp + 1) : "";
+    mac.trim();
+    return sendWakeOnLan(mac);
+  }
   if (s.startsWith("/ajan-yap ") || s.startsWith("/ajanyap ") || s.startsWith("/pc ")) {
     int sp = s.indexOf(' ');
     String task = (sp >= 0) ? s.substring(sp + 1) : "";

@@ -19,7 +19,7 @@ from typing import Optional, Any
 
 from .config import load_config, AppConfig
 from .cloud.supabase import SupabaseClient
-from .cloud.realtime import SupabaseRealtimeClient, LocalLanServer
+from .cloud.realtime import SupabaseRealtimeClient, LocalLanServer, get_local_lan_ip, get_active_mac_address
 from .cloud.models import Command, CommandStatus
 from .security.signing import SigningVerifier
 from .ui.pairing_dialog import PairingHelper
@@ -58,8 +58,10 @@ class KaironAgentApp:
         )
         self.verifier = SigningVerifier(
             secret=self.config.hmac_secret,
-            window_seconds=self.config.security.timestamp_window_s
+            window_seconds=max(self.config.security.timestamp_window_s, 86400)
         )
+        self.local_ip = get_local_lan_ip()
+        self.mac_address = get_active_mac_address(self.local_ip)
         self._cmd_wake: Optional[asyncio.Event] = None
         self._seen_lan_nonces: set[str] = set()
         self.robot_lan_ip: Optional[str] = None
@@ -164,8 +166,13 @@ class KaironAgentApp:
         if self.gui:
             self.gui.update_pairing_state(is_paired=bool(self.owner_id), owner_id=self.owner_id or "")
 
-        # İlk heartbeat
-        hb_ok = await self.supabase.heartbeat(online=True, busy=False)
+        # İlk heartbeat (IP ve WoL MAC adresini de yayinla)
+        hb_ok = await self.supabase.heartbeat(
+            online=True,
+            busy=False,
+            local_ip=self.local_ip,
+            mac_address=self.mac_address,
+        )
         if self.gui:
             self.gui.set_online_status(hb_ok)
 
@@ -184,7 +191,12 @@ class KaironAgentApp:
             logger.info("Ajan kapatiliyor, durum güncelleniyor...")
             self.realtime.stop()
             await self.lan_server.stop()
-            await self.supabase.heartbeat(online=False, busy=False)
+            await self.supabase.heartbeat(
+                online=False,
+                busy=False,
+                local_ip=self.local_ip,
+                mac_address=self.mac_address,
+            )
             if self.gui:
                 self.gui.set_online_status(False)
 
@@ -192,10 +204,17 @@ class KaironAgentApp:
         self.running = False
 
     async def _heartbeat_loop(self):
-        """pc_agent_state tablosuna 15 saniyede bir canlılık bilgisi atar."""
+        """pc_agent_state tablosuna canlılık, LAN IP ve WoL MAC bilgisi atar."""
         while self.running:
             try:
-                ok = await self.supabase.heartbeat(online=True, busy=False)
+                self.local_ip = get_local_lan_ip()
+                self.mac_address = get_active_mac_address(self.local_ip)
+                ok = await self.supabase.heartbeat(
+                    online=True,
+                    busy=False,
+                    local_ip=self.local_ip,
+                    mac_address=self.mac_address,
+                )
                 if ok:
                     if not self.is_connected:
                         self.is_connected = True
@@ -225,7 +244,7 @@ class KaironAgentApp:
             sleep_interval = max(float(self.config.cloud.poll_idle_s), 45.0)
 
             try:
-                pending_cmds = await self.supabase.fetch_pending(limit=3)
+                pending_cmds = await self.supabase.fetch_pending(limit=10)
                 if not self.is_connected:
                     self.is_connected = True
                     logger.info("[AĞ ✓] İnternet bağlantısı yeniden sağlandı, Supabase aktif.")
@@ -294,6 +313,12 @@ class KaironAgentApp:
 
         # 5. Robota Konuşma Bildirimi ve Mobil Ozet Iletimi
         await self._deliver_result(cmd.utterance, result_msg, summary_body)
+        await self.realtime.send_broadcast("pc_task_update", {
+            "id": str(cmd.id),
+            "status": "done",
+            "utterance": cmd.utterance,
+            "result": result_msg,
+        })
 
     async def _execute_task(self, utterance: str) -> tuple[str, str]:
         """

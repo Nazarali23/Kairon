@@ -24,6 +24,7 @@ class RobotStateModel {
   final bool micEnabled;
   final bool speakerEnabled;
   final bool servoEnabled;
+  final bool autoWakePc;
   final int pomodoroWorkMin;
   final int pomodoroBreakMin;
   final int pomodoroPhase; // 0: idle, 1: work, 2: break
@@ -67,6 +68,7 @@ class RobotStateModel {
     this.micEnabled = true,
     this.speakerEnabled = true,
     this.servoEnabled = true,
+    this.autoWakePc = false,
     this.pomodoroWorkMin = 25,
     this.pomodoroBreakMin = 5,
     this.pomodoroPhase = 0,
@@ -110,6 +112,7 @@ class RobotStateModel {
     bool mic = prev?.micEnabled ?? true;
     bool spk = prev?.speakerEnabled ?? true;
     bool srv = prev?.servoEnabled ?? true;
+    bool autoWake = prev?.autoWakePc ?? false;
     int pomoW = prev?.pomodoroWorkMin ?? 25;
     int pomoB = prev?.pomodoroBreakMin ?? 5;
 
@@ -128,6 +131,7 @@ class RobotStateModel {
           mic = (val & 256) == 0;
           spk = (val & 512) == 0;
           srv = (val & 1024) == 0;
+          autoWake = (val & (1 << 22)) != 0;
           final pw = (val >> 11) & 0x3F;
           if (pw >= 1 && pw <= 60) pomoW = pw;
           final pb = (val >> 17) & 0x1F;
@@ -150,6 +154,13 @@ class RobotStateModel {
     if (json['spk'] is bool) spk = json['spk'] as bool;
     if (json['servo_enabled'] is bool) srv = json['servo_enabled'] as bool;
     if (json['srv'] is bool) srv = json['srv'] as bool;
+    if (json['active_mode'] is int) {
+      final mv = json['active_mode'] as int;
+      if (mv >= 64) {
+        autoWake = (mv & (1 << 22)) != 0;
+      }
+    }
+    if (json['auto_wake_pc'] is bool) autoWake = json['auto_wake_pc'] as bool;
     if (json['pomodoro_work_min'] is num) pomoW = (json['pomodoro_work_min'] as num).toInt().clamp(1, 60);
     if (json['pomodoro_break_min'] is num) pomoB = (json['pomodoro_break_min'] as num).toInt().clamp(1, 30);
 
@@ -180,6 +191,7 @@ class RobotStateModel {
       micEnabled: mic,
       speakerEnabled: spk,
       servoEnabled: srv,
+      autoWakePc: autoWake,
       pomodoroWorkMin: pomoW,
       pomodoroBreakMin: pomoB,
       pomodoroPhase: (json['pomodoro_phase'] as num?)?.toInt() ??
@@ -222,6 +234,7 @@ class RobotStateModel {
     required bool servoEnabled,
     required int pomodoroWorkMin,
     required int pomodoroBreakMin,
+    bool autoWakePc = false,
   }) {
     final clean = modes.toSet();
     if (clean.isEmpty) clean.add('normal');
@@ -237,6 +250,7 @@ class RobotStateModel {
     if (!servoEnabled) val |= 1024;
     val |= (pomodoroWorkMin.clamp(1, 60) & 0x3F) << 11;
     val |= (pomodoroBreakMin.clamp(1, 30) & 0x1F) << 17;
+    if (autoWakePc) val |= (1 << 22);
     return val;
   }
 
@@ -250,6 +264,7 @@ class RobotStateModel {
     bool? micEnabled,
     bool? speakerEnabled,
     bool? servoEnabled,
+    bool? autoWakePc,
     int? pomodoroWorkMin,
     int? pomodoroBreakMin,
     int? pomodoroPhase,
@@ -289,6 +304,7 @@ class RobotStateModel {
       micEnabled: micEnabled ?? this.micEnabled,
       speakerEnabled: speakerEnabled ?? this.speakerEnabled,
       servoEnabled: servoEnabled ?? this.servoEnabled,
+      autoWakePc: autoWakePc ?? this.autoWakePc,
       pomodoroWorkMin: pomodoroWorkMin ?? this.pomodoroWorkMin,
       pomodoroBreakMin: pomodoroBreakMin ?? this.pomodoroBreakMin,
       pomodoroPhase: pomodoroPhase ?? this.pomodoroPhase,

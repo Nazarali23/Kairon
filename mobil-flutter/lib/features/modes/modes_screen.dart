@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../../services/supabase_service.dart';
 import '../../core/constants.dart';
 import '../../models/robot_state_model.dart';
+import 'pc_power_card.dart';
 
 class ModesScreen extends StatelessWidget {
   const ModesScreen({super.key});
@@ -137,6 +138,15 @@ class ModesScreen extends StatelessWidget {
                       ),
                     ),
                   ),
+
+                  // SIBER OFIS & PC (OFFLINE KUYRUK + WAKE-ON-LAN) KONTROLLERI
+                  if (mode == RobotModes.office) ...[
+                    const Divider(height: 1, color: Colors.white12),
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 12, 16, 14),
+                      child: PcPowerSection(),
+                    ),
+                  ],
 
                   // DERIN ODAK (POMODORO + CIFT SONAR POSTUR) OZEL KONTROLLERI
                   if (mode == RobotModes.focus && state != null) ...[

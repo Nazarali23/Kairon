@@ -43,7 +43,7 @@ class SupabaseClient:
         wait=wait_exponential(multiplier=1, min=1, max=4),
         retry=retry_if_exception_type((httpx.ConnectError, httpx.TimeoutException))
     )
-    async def fetch_pending(self, limit: int = 5) -> List[Command]:
+    async def fetch_pending(self, limit: int = 10) -> List[Command]:
         """Bekleyen (pending) komutları çeker."""
         url = f"/rest/v1/pc_commands?status=eq.pending&order=created_at.asc&limit={limit}"
         async with self._client() as client:
@@ -96,20 +96,44 @@ class SupabaseClient:
             resp = await client.patch(url, json=payload)
             return resp.status_code in (200, 204)
 
-    async def heartbeat(self, online: bool = True, busy: bool = False, version: str = "0.1.0") -> bool:
-        """pc_agent_state (id=1) tablosuna canlılık bildirir."""
+    async def heartbeat(
+        self,
+        online: bool = True,
+        busy: bool = False,
+        version: str = "0.1.0",
+        local_ip: Optional[str] = None,
+        mac_address: Optional[str] = None,
+    ) -> bool:
+        """pc_agent_state (id=1) tablosuna canlilik, IP ve WoL MAC bilgisini bildirir."""
         now_str = datetime.now(timezone.utc).isoformat()
         payload = {
             "online": online,
             "busy": busy,
             "version": version,
-            "last_seen": now_str
+            "last_seen": now_str,
         }
+        if local_ip or mac_address:
+            payload["pc_name"] = f"{self.hostname}|{local_ip or ''}|{mac_address or ''}"
+        extended_payload = dict(payload)
+        if local_ip:
+            extended_payload["local_ip"] = local_ip
+            extended_payload["local_port"] = 8765
+            extended_payload["pc_name"] = self.hostname
+        if mac_address:
+            extended_payload["mac_address"] = mac_address
+            extended_payload["pc_name"] = self.hostname
+
         url = "/rest/v1/pc_agent_state?id=eq.1"
         try:
             async with self._client() as client:
-                resp = await client.patch(url, json=payload)
-                return resp.status_code in (200, 204)
+                resp = await client.patch(url, json=extended_payload)
+                if resp.status_code in (200, 204):
+                    return True
+                # Opsiyonel V3 kolonlari henuz eklenmediyse yedek alanlara yaz
+                if resp.status_code == 400:
+                    resp2 = await client.patch(url, json=payload)
+                    return resp2.status_code in (200, 204)
+                return False
         except Exception as e:
             err_str = str(e)
             if "11001" in err_str or "getaddrinfo" in err_str:

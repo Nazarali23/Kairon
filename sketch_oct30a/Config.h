@@ -2,6 +2,7 @@
 // Ayarlar, pinler, paylasilan global durum ve ileri bildirimler
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
@@ -114,6 +115,9 @@ volatile int careIntervalMin = 45;
 volatile int pomoCmdPending = 0;     // 0: yok, 1: start, 2: pause, 3: resume, 4: break, 5: reset
 volatile bool sonarRecalibrateReq = false;
 volatile bool followupsSyncRequested = false;
+volatile bool autoWakePc = false;
+volatile bool pcOnlineFlag = false;
+unsigned long lastPcSeenMs = 0;
 
 inline bool isModeActive(const char* m) {
   if (!m || !m[0]) return false;
@@ -135,6 +139,7 @@ inline int encodeActiveModesToInt() {
   int pb = constrain((int)pomoBreakMin, 1, 30);
   val |= ((pw & 0x3F) << 11);
   val |= ((pb & 0x1F) << 17);
+  if (autoWakePc) val |= (1 << 22);
   return val;
 }
 
@@ -156,6 +161,7 @@ inline void updateActiveModesFromInt(int val) {
     if (pw >= 1 && pw <= 60) pomoWorkMin = pw;
     int pb = (val >> 17) & 0x1F;
     if (pb >= 1 && pb <= 30) pomoBreakMin = pb;
+    autoWakePc = ((val & (1 << 22)) != 0);
   } else {
     // Tekil Mod / Legacy
     switch (val) {
@@ -187,6 +193,7 @@ String robotOwnerId = "";        // Supabase owner_id (Kullanici UUID)
 volatile bool robotPairedFlag = false; // Core0/Core1 arasi atomik eslestirme bayragi
 String robotPairingPin = "";     // 6 haneli QR / Eslestirme PIN'i
 String pcLocalHost = "";         // PC ajaninin LAN IP:port adresi (ornek 192.168.1.25:8765)
+String pcMacAddress = "";        // Wake-on-LAN icin PC MAC adresi (ornek D0:39:57:1B:37:D7)
 TaskHandle_t cloudTask = nullptr;
 TaskHandle_t faceHandle = nullptr;
 TaskHandle_t servoHandle = nullptr;
@@ -216,6 +223,7 @@ inline bool markOpIdHandled(const String& opId) {
 // Ileri bildirim (Forward declaration)
 String runConsoleCommand(String s);
 String cloudSendPcCommand(const String& utterance);
+String sendWakeOnLan(const String& targetMac = "");
 void saveHwConfigLocal();
 void loadHwConfigLocal();
 void realtimeBroadcastEvent(const String& eventName, const String& jsonPayload);

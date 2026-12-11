@@ -8,12 +8,17 @@ import base64
 import json
 import logging
 import os
+import re
 import socket
 import ssl
+import subprocess
+import uuid
 from typing import Awaitable, Callable, Optional
 from urllib.parse import urlparse
 
 logger = logging.getLogger("kaironagent.realtime")
+
+_CACHED_MAC: Optional[str] = None
 
 
 def get_local_lan_ip() -> str:
@@ -30,6 +35,35 @@ def get_local_lan_ip() -> str:
             return socket.gethostbyname(socket.gethostname())
         except Exception:
             return "127.0.0.1"
+
+
+def get_active_mac_address(lan_ip: Optional[str] = None) -> str:
+    """Aktif LAN ag arayuzunun fiziksel MAC adresini (AA:BB:CC:DD:EE:FF) dondurur."""
+    global _CACHED_MAC
+    if _CACHED_MAC:
+        return _CACHED_MAC
+    target_ip = lan_ip or get_local_lan_ip()
+    try:
+        if os.name == "nt":
+            out = subprocess.check_output(
+                ["ipconfig", "/all"],
+                encoding="cp857",
+                errors="ignore",
+                timeout=3,
+            )
+            blocks = re.split(r"\r?\n(?=\S)", out)
+            for b in blocks:
+                if target_ip and target_ip in b:
+                    m = re.search(r"([0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}){5})", b)
+                    if m:
+                        _CACHED_MAC = m.group(1).replace("-", ":").upper()
+                        return _CACHED_MAC
+    except Exception:
+        pass
+    node = uuid.getnode()
+    mac = ":".join(f"{(node >> shift) & 0xFF:02X}" for shift in range(40, -1, -8))
+    _CACHED_MAC = mac
+    return mac
 
 
 class SupabaseRealtimeClient:
@@ -90,9 +124,11 @@ class SupabaseRealtimeClient:
 
     async def send_pc_hello(self) -> None:
         ip = get_local_lan_ip()
+        mac = get_active_mac_address(ip)
         payload = {
             "ip": ip,
             "port": self.lan_port,
+            "mac": mac,
             "pc_name": socket.gethostname(),
             "owner_id": (self.owner_id_getter() if self.owner_id_getter else "") or "",
         }
@@ -173,6 +209,8 @@ class SupabaseRealtimeClient:
                 logger.info("[RT ✓] Supabase Realtime WebSocket baglandi (anlik komut dinleme aktif)")
                 backoff = 2.0
                 await self.send_pc_hello()
+                # Uyku/kapali moddan donulduyse kuyrukta bekleyen komutlari hemen kontrol et
+                self.on_pc_command_event()
 
                 hb_task = asyncio.create_task(self._heartbeat_sender())
                 try:

@@ -125,9 +125,11 @@ class AgentMainWindow:
         info_bar.pack(fill=tk.X)
 
         scale_pct = int(self.app.config.cursor.screen_scale * 100)
+        mac_str = getattr(self.app, "mac_address", "") or "-"
+        ip_str = getattr(self.app, "local_ip", "") or "-"
         self.lbl_sysinfo = tk.Label(
             info_bar,
-            text=f"Bilgisayar: {self.app.supabase.hostname}  |  Ekran Ölçeği: %{scale_pct} DPI  |  Model: {self.app.config.planner.model}",
+            text=f"PC: {self.app.supabase.hostname} | IP: {ip_str} | WoL MAC: {mac_str} | DPI: %{scale_pct}",
             font=("Consolas", 8),
             fg=self.TEXT_MUTED,
             bg="#0E1420"
@@ -218,6 +220,20 @@ class AgentMainWindow:
             command=self._simulate_test_command
         )
         btn_test.pack(side=tk.LEFT)
+
+        self.autostart_enabled = self._is_autostart_enabled()
+        self.btn_autostart = tk.Button(
+            footer,
+            text=self._autostart_btn_text(),
+            font=("Segoe UI", 9, "bold"),
+            bg="#152B26" if self.autostart_enabled else "#182232",
+            fg=self.GREEN_ONLINE if self.autostart_enabled else self.TEXT_WHITE,
+            relief=tk.FLAT,
+            padx=12,
+            pady=8,
+            command=self._toggle_autostart
+        )
+        self.btn_autostart.pack(side=tk.LEFT, padx=(8, 0))
 
         btn_minimize = tk.Button(
             footer,
@@ -411,6 +427,53 @@ class AgentMainWindow:
         self.terminal_text.config(state=tk.NORMAL)
         self.terminal_text.delete("1.0", tk.END)
         self.terminal_text.config(state=tk.DISABLED)
+
+    def _is_autostart_enabled(self) -> bool:
+        try:
+            import winreg
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ)
+            winreg.QueryValueEx(key, "KaironAgent")
+            winreg.CloseKey(key)
+            return True
+        except Exception:
+            return False
+
+    def _autostart_btn_text(self) -> str:
+        return "✓ Başlangıçta Aç: AÇIK" if self.autostart_enabled else "🚀 Başlangıçta Aç"
+
+    def _toggle_autostart(self):
+        try:
+            import winreg
+            import sys
+            from pathlib import Path
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE)
+            if self.autostart_enabled:
+                try:
+                    winreg.DeleteValue(key, "KaironAgent")
+                except FileNotFoundError:
+                    pass
+                self.autostart_enabled = False
+                logger.info("[SİSTEM] KaironAgent Windows başlangıcından kaldırıldı.")
+            else:
+                root_dir = Path(__file__).resolve().parents[3]
+                bat_path = root_dir / "start_agent.bat"
+                if bat_path.exists():
+                    cmd = f'cmd /c "{bat_path}"'
+                else:
+                    pyw = Path(sys.executable).with_name("pythonw.exe")
+                    exe = str(pyw if pyw.exists() else sys.executable)
+                    cmd = f'"{exe}" "{root_dir / "run_agent.py"}"'
+                winreg.SetValueEx(key, "KaironAgent", 0, winreg.REG_SZ, cmd)
+                self.autostart_enabled = True
+                logger.info(f"[SİSTEM] KaironAgent Windows başlangıcına eklendi: {cmd}")
+            winreg.CloseKey(key)
+            self.btn_autostart.config(
+                text=self._autostart_btn_text(),
+                bg="#152B26" if self.autostart_enabled else "#182232",
+                fg=self.GREEN_ONLINE if self.autostart_enabled else self.TEXT_WHITE,
+            )
+        except Exception as e:
+            messagebox.showerror("Hata", f"Başlangıç ayarı değiştirilemedi:\n{e}")
 
     def _simulate_test_command(self):
         """Kullanıcının sistemi denemesi için yerel bir test tetikler."""
