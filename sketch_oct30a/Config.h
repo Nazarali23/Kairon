@@ -41,7 +41,7 @@
 #define DEBUG_LEVEL 0
 #define TFT_INVERT false       // ekran renkleri ters ise (siyah/beyaz yer degistirmis) true<->false degistir
 #define TFT_MIRROR_X 1         // 1: ST7789 yatay ayna duzeltmesi (yazilar ayna gibi ters ise 1 yap)
-#define TFT_SPI_FREQ 12000000  // 12MHz: jumper kablo parazitini ve beyaz ekran bit kaymalarini onler
+#define TFT_SPI_FREQ 8000000   // 8MHz: jumper kablo parazitini, bit kaymasini ve beyaz ekrana dusmeyi onler
 #define WIFI_TX_POWER WIFI_POWER_17dBm      // Dengeli TX gucu (19.5dBm tepe akim dusumunu ve ekran kararmasini azaltir)
 
 // ---- Yapay zeka ----
