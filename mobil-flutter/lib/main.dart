@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +8,7 @@ import 'core/config.dart';
 import 'core/theme.dart';
 import 'services/auth_service.dart';
 import 'services/supabase_service.dart';
+import 'services/push_bridge.dart';
 import 'features/auth/login_screen.dart';
 import 'features/dashboard/dashboard_screen.dart';
 import 'features/modes/modes_screen.dart';
@@ -54,6 +56,9 @@ class AuthGate extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthService>();
+    if (auth.isPasswordRecovery) {
+      return const PasswordResetScreen();
+    }
     if (!auth.isAuthenticated) {
       return const LoginScreen();
     }
@@ -68,8 +73,50 @@ class MainNavigationShell extends StatefulWidget {
   State<MainNavigationShell> createState() => _MainNavigationShellState();
 }
 
-class _MainNavigationShellState extends State<MainNavigationShell> {
+class _MainNavigationShellState extends State<MainNavigationShell> with WidgetsBindingObserver {
   int _currentIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    PushBridge.instance.init((tab) {
+      if (!mounted) return;
+      final clamped = tab.clamp(0, _screens.length - 1);
+      setState(() => _currentIndex = clamped);
+      if (clamped == 4) {
+        context.read<SupabaseService>().fetchInbox();
+      } else if (clamped == 2) {
+        context.read<SupabaseService>().fetchReminders();
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await PushBridge.instance.setAppForeground(true);
+      await PushBridge.instance.requestPermission();
+      if (!mounted) return;
+      final service = context.read<SupabaseService>();
+      final guardOn = service.robotState?.activeModesList.contains('guard') ?? false;
+      await PushBridge.instance.syncFromSession(guardActive: guardOn);
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final fg = state == AppLifecycleState.resumed;
+    unawaited(PushBridge.instance.setAppForeground(fg));
+    if (fg && mounted) {
+      final service = context.read<SupabaseService>();
+      unawaited(service.fetchInbox());
+      final guardOn = service.robotState?.activeModesList.contains('guard') ?? false;
+      unawaited(PushBridge.instance.syncFromSession(guardActive: guardOn));
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
 
   final List<Widget> _screens = const [
     DashboardScreen(),
@@ -97,6 +144,8 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
           HapticFeedback.mediumImpact();
         } else if (alert.kind == 'care' || alert.kind == 'pomodoro') {
           bg = Colors.greenAccent;
+        } else if (alert.kind == 'report' || alert.kind == 'office') {
+          bg = const Color(0xFF00E5FF);
         }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -116,7 +165,12 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(alert.title, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black)),
-                Text(alert.body, style: const TextStyle(color: Colors.black87, fontSize: 12)),
+                Text(
+                  alert.body,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.black87, fontSize: 12),
+                ),
               ],
             ),
           ),

@@ -238,8 +238,14 @@ class SupabaseRealtimeClient:
                         elif ev == "broadcast":
                             outer = msg.get("payload") or {}
                             b_evt = outer.get("event", "")
-                            b_data = outer.get("payload") or {}
-                            if self.on_broadcast_event:
+                            nested = outer.get("payload")
+                            b_data = nested if nested is not None else outer
+                            if isinstance(b_data, str):
+                                try:
+                                    b_data = json.loads(b_data)
+                                except Exception:
+                                    b_data = {}
+                            if self.on_broadcast_event and isinstance(b_data, dict):
                                 await self.on_broadcast_event(b_evt, b_data)
                 finally:
                     hb_task.cancel()
@@ -257,13 +263,10 @@ class SupabaseRealtimeClient:
                 backoff = min(backoff * 1.8, 30.0)
 
     async def _heartbeat_sender(self) -> None:
-        tick = 0
         while self._running and self._writer:
             await asyncio.sleep(25.0)
-            tick += 1
             await self._send_ws_text('{"topic":"phoenix","event":"heartbeat","payload":{},"ref":"hb"}')
-            if tick % 2 == 0:
-                await self.send_pc_hello()
+            await self.send_pc_hello()
 
     def stop(self) -> None:
         self._running = False
@@ -341,6 +344,10 @@ class LocalLanServer:
                 req_owner = data.get("owner_id") or data.get("user_id") or ""
                 my_owner = self.owner_id_getter() or ""
                 if my_owner and req_owner and req_owner != my_owner:
+                    logger.warning(
+                        f"[LAN 403] Sahip UUID uyusmuyor (Istek={req_owner[:8]} != PC={my_owner[:8]})! "
+                        "Robot seri portundan '/unpair' yazip ayni hesapla eslestirin."
+                    )
                     self._write_http(writer, 403, b'{"ok":false,"error":"owner_mismatch"}')
                     return
                 res = await self.on_command(data)

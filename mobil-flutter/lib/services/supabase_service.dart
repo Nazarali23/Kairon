@@ -9,6 +9,7 @@ import '../models/reminder_model.dart';
 import '../models/inbox_item_model.dart';
 import '../models/sensor_log_model.dart';
 import '../core/config.dart';
+import 'push_bridge.dart';
 
 class LiveAlertEvent {
   final String title;
@@ -32,10 +33,18 @@ class SupabaseService extends ChangeNotifier {
   Timer? _safetyTimer;
   Timer? _localCountdownTimer;
   Timer? _aiPollTimer;
+  StreamSubscription<AuthState>? _authSub;
   int _aiPollTicks = 0;
   int _lastPushVersion = 0;
   DateTime? _lastPushAt;
   DateTime? _lastGuardAlertAt;
+  DateTime? _lastReportAlertAt;
+  String _lastReportDedupKey = '';
+  DateTime? _lastAlarmAlertAt;
+  String _lastAlarmBodyKey = '';
+  final Set<String> _firedLocalAlarmKeys = <String>{};
+  int? _savedCareWaterMin;
+  int? _savedCareStretchMin;
 
   RealtimeChannel? _liveChannel;
   RealtimeChannel? _dbChannel;
@@ -165,6 +174,11 @@ class SupabaseService extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final carePrefs = await PushBridge.instance.loadCarePrefs();
+      if (carePrefs != null) {
+        _savedCareWaterMin = carePrefs['waterMin'];
+        _savedCareStretchMin = carePrefs['stretchMin'];
+      }
       await Future.wait([
         fetchRobotState(),
         fetchPcState(),
@@ -176,16 +190,44 @@ class SupabaseService extends ChangeNotifier {
 
       _setupRealtimeChannels();
 
+      _authSub?.cancel();
+      _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((_) {
+        unawaited(_syncBackgroundPush());
+      });
+      unawaited(_syncBackgroundPush());
+
       // Eger robot LAN IP zaten belliyse canli durumu aninda cek
       unawaited(_pollLanStateOnce());
 
-      // Yerel Pomodoro sayac akiciligi (her 1 sn ekrani yumusak gunceller)
+      // Yerel Pomodoro sayac akiciligi + acik uygulamada yerel hatirlatici kontrolu (her 1 sn)
       _localCountdownTimer?.cancel();
       _localCountdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
         final st = _robotState;
         if (st != null && st.isModeActive('focus') && !st.presentationMode && st.pomodoroPhase > 0 && !st.pomodoroPaused && st.pomodoroRemSec > 0) {
           _robotState = st.copyWith(pomodoroRemSec: st.pomodoroRemSec - 1);
           notifyListeners();
+        } else if (st != null && st.isModeActive('care') && !st.isModeActive('sleep') && st.careAlertType == 0) {
+          final nextW = st.careWaterRemSec > 0 ? st.careWaterRemSec - 1 : 0;
+          final nextS = st.careStretchRemSec > 0 ? st.careStretchRemSec - 1 : 0;
+          _robotState = st.copyWith(careWaterRemSec: nextW, careStretchRemSec: nextS);
+          notifyListeners();
+        }
+        final now = DateTime.now();
+        if (now.second % 5 == 0 && _reminders.isNotEmpty) {
+          for (final r in _reminders) {
+            if (r.asked || r.due.trim().length < 16 || r.text.trim().isEmpty) continue;
+            final dt = DateTime.tryParse(r.due.trim().replaceFirst(' ', 'T'));
+            if (dt == null) continue;
+            final diffSec = now.difference(dt).inSeconds;
+            if (diffSec >= 0 && diffSec <= 35) {
+              final localKey = 'local_${r.id}_${r.due.trim()}';
+              if (!_firedLocalAlarmKeys.contains(localKey)) {
+                _firedLocalAlarmKeys.add(localKey);
+                _emitAlarmDeduped(r.text, dedupKey: 'alarm_${r.id}_${r.due.trim()}');
+                notifyListeners();
+              }
+            }
+          }
         }
       });
 
@@ -228,7 +270,10 @@ class SupabaseService extends ChangeNotifier {
             final pm = _normalizeMac(payload['pc_mac']?.toString() ?? '');
             if (pm.isNotEmpty) _pcMac = pm;
             if (_robotState != null && !_isStaleIncoming(payload)) {
+              final prevGuard = _robotState!.activeModesList.contains('guard');
               _robotState = RobotStateModel.fromJson(payload, prev: _robotState);
+              final curGuard = _robotState!.activeModesList.contains('guard');
+              if (curGuard != prevGuard) unawaited(_syncBackgroundPush());
               notifyListeners();
             }
           },
@@ -258,16 +303,36 @@ class SupabaseService extends ChangeNotifier {
         .onBroadcast(
           event: 'guard_alert',
           callback: (payload) {
+            final pUid = payload['user_id']?.toString() ?? '';
+            final myUid = Supabase.instance.client.auth.currentUser?.id ?? '';
+            if (pUid.isNotEmpty && myUid.isNotEmpty && pUid != myUid) return;
             _lastGuardAlertAt = DateTime.now();
             final msg = payload['msg']?.toString() ?? 'Bekçi modunda hareket algılandı!';
-            _pendingAlerts.add(LiveAlertEvent(
+            _dispatchLiveOrBgNotification(
               title: 'Bekçi Güvenlik Alarmı!',
               body: msg,
               kind: 'guard',
-            ));
+            );
             notifyListeners();
             fetchSensorLogs();
             fetchInbox();
+          },
+        )
+        .onBroadcast(
+          event: 'pc_report_ready',
+          callback: (payload) {
+            final pUid = payload['user_id']?.toString() ?? '';
+            final myUid = Supabase.instance.client.auth.currentUser?.id ?? '';
+            if (pUid.isNotEmpty && myUid.isNotEmpty && pUid != myUid) return;
+            final title = payload['title']?.toString().trim().isNotEmpty == true
+                ? payload['title'].toString().trim()
+                : 'PC Rapor & Ekran Özeti';
+            final body = payload['body']?.toString().trim() ?? 'Yeni özet raporu hazır.';
+            final rawKind = payload['kind']?.toString() ?? 'summary';
+            final preview = body.length > 150 ? '${body.substring(0, 150)}...' : body;
+            _emitReportDeduped(title: title, body: preview, kind: rawKind == 'alert' ? 'guard' : 'report', dedupKey: 'bc_${title.hashCode}');
+            notifyListeners();
+            unawaited(fetchInbox());
           },
         )
         .onBroadcast(
@@ -280,10 +345,36 @@ class SupabaseService extends ChangeNotifier {
             }
             if (bad) {
               _pendingAlerts.add(LiveAlertEvent(
-                title: 'Postür Uyarısı',
-                body: 'Kullanıcı ekrana çok yaklaştı (${cm ?? "<35"} cm). Robot uyarıyor!',
+                title: 'Göz Sağlığı & Ekran Uyarısı',
+                body: 'Ekrana çok yaklaştınız (${cm ?? "<35"} cm). Göz sağlığınız için uzaklaşın!',
                 kind: 'posture',
               ));
+            }
+            notifyListeners();
+          },
+        )
+        .onBroadcast(
+          event: 'pomodoro_paused',
+          callback: (payload) {
+            final away = payload['away'] == true;
+            if (_robotState != null) {
+              _robotState = _robotState!.copyWith(
+                pomodoroPaused: true,
+                pomodoroAutoPaused: away,
+                postureBad: false,
+              );
+            }
+            notifyListeners();
+          },
+        )
+        .onBroadcast(
+          event: 'pomodoro_resumed',
+          callback: (payload) {
+            if (_robotState != null) {
+              _robotState = _robotState!.copyWith(
+                pomodoroPaused: false,
+                pomodoroAutoPaused: false,
+              );
             }
             notifyListeners();
           },
@@ -295,25 +386,37 @@ class SupabaseService extends ChangeNotifier {
               _robotState = _robotState!.copyWith(
                 pomodoroPhase: 2,
                 pomodoroRemSec: _robotState!.pomodoroBreakMin * 60,
+                pomodoroPaused: false,
+                pomodoroAutoPaused: false,
                 postureBad: false,
               );
             }
-            _pendingAlerts.add(LiveAlertEvent(
+            _dispatchLiveOrBgNotification(
               title: 'Pomodoro Tamamlandı!',
               body: payload['msg']?.toString() ?? 'Çalışma bitti, dinlenme moduna geçildi.',
               kind: 'pomodoro',
-            ));
+            );
             notifyListeners();
           },
         )
         .onBroadcast(
           event: 'care_alert',
           callback: (payload) {
-            _pendingAlerts.add(LiveAlertEvent(
-              title: 'Sağlık & Refakatçi',
-              body: payload['msg']?.toString() ?? 'Su içme ve esneme molası zamanı!',
+            final alertKind = payload['kind']?.toString() ?? '';
+            final title = payload['title']?.toString().trim().isNotEmpty == true
+                ? payload['title'].toString().trim()
+                : (alertKind == 'stretch'
+                    ? 'Esneme Molası Zamanı!'
+                    : (alertKind == 'water' ? 'Su İçme Zamanı!' : 'Sağlık & Refakatçi'));
+            _dispatchLiveOrBgNotification(
+              title: title,
+              body: payload['msg']?.toString() ??
+                  (alertKind == 'stretch'
+                      ? 'Ayağa kalk, omuzlarını ve belini esnet!'
+                      : 'Sağlığın için bir bardak su içmeyi unutma.'),
               kind: 'care',
-            ));
+              dedupKey: 'care_${alertKind}_${DateTime.now().millisecondsSinceEpoch ~/ 15000}',
+            );
             notifyListeners();
             fetchInbox();
           },
@@ -321,14 +424,22 @@ class SupabaseService extends ChangeNotifier {
         .onBroadcast(
           event: 'alarm_fired',
           callback: (payload) {
+            final pUid = payload['user_id']?.toString() ?? '';
+            final myUid = Supabase.instance.client.auth.currentUser?.id ?? '';
+            if (pUid.isNotEmpty && myUid.isNotEmpty && pUid != myUid) return;
+            final id = (payload['id'] as num?)?.toInt() ?? 0;
+            final due = payload['due']?.toString().trim() ?? '';
             final text = payload['text']?.toString() ?? 'Hatırlatıcı zamanı geldi!';
-            _pendingAlerts.add(LiveAlertEvent(
-              title: 'Alarm Çaldı!',
-              body: text,
-              kind: 'alarm',
-            ));
+            final key = (id > 0 && due.isNotEmpty) ? 'alarm_${id}_$due' : null;
+            _emitAlarmDeduped(text, dedupKey: key);
             notifyListeners();
             fetchReminders();
+          },
+        )
+        .onBroadcast(
+          event: 'reminders_changed',
+          callback: (_) {
+            unawaited(fetchReminders());
           },
         )
         .onBroadcast(
@@ -403,11 +514,6 @@ class SupabaseService extends ChangeNotifier {
             }
             if (st == 'done' && res.isNotEmpty) {
               _lastPcNotice = res;
-              _pendingAlerts.add(LiveAlertEvent(
-                title: 'Kuyruktaki PC Görevi Tamamlandı',
-                body: res,
-                kind: 'office',
-              ));
             }
             notifyListeners();
             unawaited(fetchPcCommands());
@@ -433,9 +539,13 @@ class SupabaseService extends ChangeNotifier {
             final rec = payload.newRecord;
             if (rec.isNotEmpty && (rec['id'] == 1 || rec['id'] == null)) {
               if (!_isStaleIncoming(rec)) {
+                final prevGuard = _robotState?.activeModesList.contains('guard') ?? false;
                 _robotState = RobotStateModel.fromJson(rec, prev: _robotState);
                 final ip = _robotState?.localIp ?? '';
                 if (ip.isNotEmpty) _robotLanIp = ip;
+                if ((_robotState?.activeModesList.contains('guard') ?? false) != prevGuard) {
+                  unawaited(_syncBackgroundPush());
+                }
                 notifyListeners();
               }
             }
@@ -453,18 +563,46 @@ class SupabaseService extends ChangeNotifier {
           table: 'app_inbox',
           callback: (payload) {
             final rec = payload.newRecord;
-            if (rec['kind'] == 'alert') {
+            final recUid = rec['user_id']?.toString() ?? '';
+            final myUid = Supabase.instance.client.auth.currentUser?.id ?? '';
+            if (recUid.isNotEmpty && myUid.isNotEmpty && recUid != myUid) return;
+
+            final recKind = rec['kind']?.toString() ?? 'summary';
+            final idStr = rec['id']?.toString() ?? '';
+            if (recKind == 'alert') {
               final recentBc = _lastGuardAlertAt != null &&
                   DateTime.now().difference(_lastGuardAlertAt!).inSeconds < 6;
               if (!recentBc) {
                 _lastGuardAlertAt = DateTime.now();
-                _pendingAlerts.add(LiveAlertEvent(
+                _dispatchLiveOrBgNotification(
                   title: rec['title']?.toString() ?? 'Bekçi Güvenlik Alarmı!',
                   body: rec['body']?.toString() ?? 'Robot hareket algıladı!',
                   kind: 'guard',
-                ));
+                  dedupKey: idStr.isNotEmpty ? 'inbox_$idStr' : null,
+                );
+              }
+            } else {
+              final title = rec['title']?.toString().trim().isNotEmpty == true
+                  ? rec['title'].toString().trim()
+                  : 'Kairon Rapor & Özet';
+              final rawBody = rec['body']?.toString().trim() ?? 'Yeni özet raporu hazır.';
+              if (title.startsWith('Hatırlatıcı')) {
+                _emitAlarmDeduped(
+                  rawBody,
+                  dedupKey: idStr.isNotEmpty ? 'inbox_$idStr' : null,
+                );
+                unawaited(fetchReminders());
+              } else {
+                final preview = rawBody.length > 150 ? '${rawBody.substring(0, 150)}...' : rawBody;
+                _emitReportDeduped(
+                  title: title,
+                  body: preview,
+                  kind: 'report',
+                  dedupKey: idStr.isNotEmpty ? 'inbox_$idStr' : 'db_${title.hashCode}',
+                );
               }
             }
+            notifyListeners();
             fetchInbox();
           },
         )
@@ -566,9 +704,23 @@ class SupabaseService extends ChangeNotifier {
           .maybeSingle();
 
       if (res != null && !_isStaleIncoming(res)) {
-        _robotState = RobotStateModel.fromJson(res, prev: _robotState);
+        var parsed = RobotStateModel.fromJson(res, prev: _robotState);
+        if (res['care_water_min'] == null && _savedCareWaterMin != null) {
+          parsed = parsed.copyWith(
+            careWaterMin: _savedCareWaterMin,
+            careWaterRemSec: _robotState?.careWaterRemSec ?? (_savedCareWaterMin! * 60),
+          );
+        }
+        if (res['care_stretch_min'] == null && _savedCareStretchMin != null) {
+          parsed = parsed.copyWith(
+            careStretchMin: _savedCareStretchMin,
+            careStretchRemSec: _robotState?.careStretchRemSec ?? (_savedCareStretchMin! * 60),
+          );
+        }
+        _robotState = parsed;
         if (_robotState!.localIp.isNotEmpty) _robotLanIp = _robotState!.localIp;
         _errorMessage = null;
+        unawaited(_syncBackgroundPush());
         notifyListeners();
       }
     } catch (e) {
@@ -618,6 +770,9 @@ class SupabaseService extends ChangeNotifier {
     int? pomodoroWorkMin,
     int? pomodoroBreakMin,
     int? careIntervalMin,
+    int? careWaterMin,
+    int? careStretchMin,
+    int? careTestKind,
     String? pomodoroCmd,
     bool? recalibrateSonar,
     bool? autoWakePc,
@@ -642,7 +797,13 @@ class SupabaseService extends ChangeNotifier {
     final newStyle = styleMode ?? cur.styleMode;
     final newPomoW = (pomodoroWorkMin ?? cur.pomodoroWorkMin).clamp(1, 60);
     final newPomoB = (pomodoroBreakMin ?? cur.pomodoroBreakMin).clamp(1, 30);
-    final newCare = (careIntervalMin ?? cur.careIntervalMin).clamp(5, 180);
+    final newCareWater = (careWaterMin ?? careIntervalMin ?? cur.careWaterMin).clamp(1, 180);
+    final newCareStretch = (careStretchMin ?? cur.careStretchMin).clamp(1, 180);
+    if (careWaterMin != null || careIntervalMin != null || careStretchMin != null) {
+      _savedCareWaterMin = newCareWater;
+      _savedCareStretchMin = newCareStretch;
+      unawaited(PushBridge.instance.saveCarePrefs(waterMin: newCareWater, stretchMin: newCareStretch));
+    }
     final newAutoWake = autoWakePc ?? cur.autoWakePc;
     bool newPres = presentationMode ?? cur.presentationMode;
     if (modes != null && !cleanModes.contains('focus') && presentationMode != true) {
@@ -712,6 +873,18 @@ class SupabaseService extends ChangeNotifier {
       }
     }
 
+    if (recalibrateSonar == true) {
+      if (!cleanModes.contains('focus')) {
+        cleanModes.add('focus');
+      }
+      newPres = false;
+      nextPhase = 1;
+      nextPaused = false;
+      if (cur.pomodoroPhase == 0 || nextRem <= 0) {
+        nextRem = newPomoW * 60;
+      }
+    }
+
     _robotState = cur.copyWith(
       configVersion: nextVer,
       activeMode: cleanModes.join(','),
@@ -726,14 +899,23 @@ class SupabaseService extends ChangeNotifier {
       pomodoroPhase: nextPhase,
       pomodoroRemSec: nextRem,
       pomodoroPaused: nextPaused,
-      postureBad: newPres ? false : cur.postureBad,
-      careIntervalMin: newCare,
+      pomodoroAutoPaused: recalibrateSonar == true ? false : cur.pomodoroAutoPaused,
+      pcSensorSide: recalibrateSonar == true ? 0 : null,
+      clearSonarDistances: recalibrateSonar == true,
+      postureBad: (newPres || recalibrateSonar == true) ? false : cur.postureBad,
+      careIntervalMin: newCareWater,
+      careWaterMin: newCareWater,
+      careStretchMin: newCareStretch,
+      careWaterRemSec: (careWaterMin != null || careIntervalMin != null) ? (newCareWater * 60) : cur.careWaterRemSec,
+      careStretchRemSec: careStretchMin != null ? (newCareStretch * 60) : cur.careStretchRemSec,
+      careAlertType: careTestKind ?? cur.careAlertType,
       autoWakePc: newAutoWake,
       presentationMode: newPres,
       presentationHoldAction: newPresHold,
       gestureSwapDir: newSwapDir,
       sleepAlarmRepeatMin: newSleepAlarmMin,
     );
+    unawaited(_syncBackgroundPush());
     notifyListeners();
 
     final livePayload = <String, dynamic>{
@@ -754,7 +936,10 @@ class SupabaseService extends ChangeNotifier {
       'style_mode': styleInt,
       'pomodoro_work_min': newPomoW,
       'pomodoro_break_min': newPomoB,
-      'care_interval_min': newCare,
+      'care_interval_min': newCareWater,
+      'care_water_min': newCareWater,
+      'care_stretch_min': newCareStretch,
+      if (careTestKind != null) 'care_test': careTestKind,
       if (pomodoroCmd != null) 'pomodoro_cmd': pomodoroCmd,
       if (recalibrateSonar == true) 'recalibrate_sonar': true,
     };
@@ -768,10 +953,40 @@ class SupabaseService extends ChangeNotifier {
     }));
 
     if (_liveChannel != null) {
-      unawaited(_liveChannel!.sendBroadcastMessage(event: 'cfg', payload: livePayload));
+      unawaited(_liveChannel!.sendBroadcastMessage(
+        event: 'cfg',
+        payload: Map<String, dynamic>.from(livePayload),
+      ));
     }
 
-    // 3. Kalicilik icin DB yazimi (bitmask + boolean kolonlar; V3 sutunlari yoksa core kolonlara duser)
+    if (recalibrateSonar == true) {
+      if (_robotLanIp.isNotEmpty) {
+        unawaited(Future.delayed(const Duration(milliseconds: 1100), _pollLanStateOnce));
+        unawaited(Future.delayed(const Duration(milliseconds: 2300), _pollLanStateOnce));
+      }
+      if (!_realtimeJoined) {
+        // Realtime WebSocket ve farkli ag durumu icin DB konsol komutu yedegi
+        unawaited(
+          Supabase.instance.client
+              .from('robot_state')
+              .update({'console_cmd': '/sonar recal'})
+              .eq('id', 1)
+              .catchError((_) {}),
+        );
+      }
+    }
+
+    if ((careWaterMin != null || careIntervalMin != null || careStretchMin != null) && !_realtimeJoined) {
+      unawaited(
+        Supabase.instance.client
+            .from('robot_state')
+            .update({'console_cmd': '/care $newCareWater $newCareStretch'})
+            .eq('id', 1)
+            .catchError((_) {}),
+      );
+    }
+
+    // 3. Kalicilik icin DB yazimi (bitmask + boolean + care kolonlari yoksa alt setlere duser)
     if (persistToDb) {
       final baseRow = <String, dynamic>{
         'active_mode': encodedModeInt,
@@ -780,21 +995,31 @@ class SupabaseService extends ChangeNotifier {
         'screen_brightness': newBright,
         'config_version': nextVer,
       };
+      final v3Row = <String, dynamic>{
+        ...baseRow,
+        'mic_enabled': newMic,
+        'speaker_enabled': newSpk,
+        'servo_enabled': newSrv,
+        'pomodoro_work_min': newPomoW,
+        'pomodoro_break_min': newPomoB,
+      };
       try {
         await Supabase.instance.client.from('robot_state').update({
-          ...baseRow,
-          'mic_enabled': newMic,
-          'speaker_enabled': newSpk,
-          'servo_enabled': newSrv,
-          'pomodoro_work_min': newPomoW,
-          'pomodoro_break_min': newPomoB,
+          ...v3Row,
+          'care_interval_min': newCareWater,
+          'care_water_min': newCareWater,
+          'care_stretch_min': newCareStretch,
         }).eq('id', 1);
       } catch (_) {
         try {
-          await Supabase.instance.client.from('robot_state').update(baseRow).eq('id', 1);
-        } catch (e) {
-          _errorMessage = e.toString();
-          debugPrint('DB persist warning: $e');
+          await Supabase.instance.client.from('robot_state').update(v3Row).eq('id', 1);
+        } catch (_) {
+          try {
+            await Supabase.instance.client.from('robot_state').update(baseRow).eq('id', 1);
+          } catch (e) {
+            _errorMessage = e.toString();
+            debugPrint('DB persist warning: $e');
+          }
         }
       }
     }
@@ -846,7 +1071,33 @@ class SupabaseService extends ChangeNotifier {
     );
   }
 
-  Future<bool> setCareInterval(int minutes) => _pushConfigUpdate(careIntervalMin: minutes, persistToDb: false);
+  Future<bool> setCareInterval(int minutes) => setCareSettings(waterMin: minutes);
+
+  Future<bool> setCareSettings({int? waterMin, int? stretchMin}) {
+    final cur = _robotState;
+    List<String>? nextModes;
+    if (cur != null && !cur.isModeActive('care')) {
+      nextModes = [...cur.activeModesList, 'care'];
+    }
+    return _pushConfigUpdate(
+      modes: nextModes,
+      careWaterMin: waterMin,
+      careStretchMin: stretchMin,
+    );
+  }
+
+  Future<bool> triggerCareTest(String kind) async {
+    final isStretch = (kind == 'stretch');
+    final cmdText = isStretch ? '/care esneme' : '/care su';
+    final ok = await _pushConfigUpdate(
+      careTestKind: isStretch ? 2 : 1,
+      persistToDb: false,
+    );
+    if (!_realtimeJoined && _robotLanIp.isEmpty) {
+      await executeConsoleCommand(cmdText);
+    }
+    return ok;
+  }
 
   Future<bool> setAutoWakePc(bool enabled) => _pushConfigUpdate(autoWakePc: enabled);
 
@@ -1110,7 +1361,7 @@ class SupabaseService extends ChangeNotifier {
       }
     }
 
-    // 2. Supabase Offline Kuyruk / Realtime (PC aciksa aninda, kapaliysa acilinca calisir)
+    // 2. Supabase Realtime Broadcast (farkli aglarda bile anlik teslimat) + DB Kuyruk
     try {
       final payload = {
         'kind': 'task',
@@ -1121,6 +1372,15 @@ class SupabaseService extends ChangeNotifier {
         'status': 'pending',
         if (user != null) 'user_id': user.id,
       };
+      if (_liveChannel != null && _realtimeJoined) {
+        unawaited(_liveChannel!.sendBroadcastMessage(
+          event: 'pc_cmd',
+          payload: {
+            ...payload,
+            if (user != null) 'owner_id': user.id,
+          },
+        ));
+      }
       await Supabase.instance.client.from('pc_commands').insert(payload);
 
       _pcCommands.insert(0, {
@@ -1259,6 +1519,7 @@ class SupabaseService extends ChangeNotifier {
 
       final res = await query.order('id', ascending: false).limit(30);
       _reminders = (res as List).map((row) => ReminderModel.fromJson(row)).toList();
+      unawaited(PushBridge.instance.syncScheduledAlarms(_reminders));
     } catch (e) {
       debugPrint('Reminders fetch error: $e');
     } finally {
@@ -1417,11 +1678,12 @@ class SupabaseService extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final res = await Supabase.instance.client
-          .from('sensor_logs')
-          .select()
-          .order('id', ascending: false)
-          .limit(50);
+      final user = Supabase.instance.client.auth.currentUser;
+      var query = Supabase.instance.client.from('sensor_logs').select();
+      if (user != null) {
+        query = query.or('user_id.eq.${user.id},user_id.is.null');
+      }
+      final res = await query.order('created_at', ascending: false).limit(200);
 
       _sensorLogs = (res as List).map((row) => SensorLogModel.fromJson(row)).toList();
     } catch (e) {
@@ -1432,71 +1694,68 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
-  Future<bool> generateDemoSensorData() async {
-    if (!AppConfig.isConfigured) return false;
-    _isSensorLogsLoading = true;
-    notifyListeners();
-
-    try {
-      final user = Supabase.instance.client.auth.currentUser;
-      final now = DateTime.now();
-      final List<Map<String, dynamic>> demoRows = [];
-
-      final distances = [45.0, 42.0, 38.0, 32.0, 40.0, 29.0, 44.0, 48.0, 31.0, 42.0, 46.0, 39.0];
-      for (int i = 0; i < distances.length; i++) {
-        final dist = distances[i];
-        final time = now.subtract(Duration(minutes: (distances.length - i) * 45));
-        final isPostureWarn = dist < 35.0;
-
-        demoRows.add({
-          'created_at': time.toIso8601String(),
-          'active_mode': isPostureWarn ? 'focus' : 'normal',
-          'pir_motion': true,
-          'distance_cm': dist,
-          'left_cm': dist + 2.0,
-          'right_cm': dist - 1.5,
-          'event_type': isPostureWarn ? 'posture_warn' : 'periodic',
-          'note': isPostureWarn
-              ? 'Kambur oturma ikazı: $dist cm (< 35cm eşik)'
-              : 'Periyodik telemetri ölçümü',
-          if (user != null) 'user_id': user.id,
-        });
-      }
-
-      demoRows.add({
-        'created_at': now.subtract(const Duration(hours: 4)).toIso8601String(),
-        'active_mode': 'guard',
-        'pir_motion': true,
-        'distance_cm': 65.0,
-        'left_cm': 65.0,
-        'right_cm': 65.0,
-        'event_type': 'intrusion',
-        'note': 'Bekçi Modu: Ani hareket algılandı ve caydırıcı ses verildi',
-        if (user != null) 'user_id': user.id,
-      });
-
-      for (int h = 7; h >= 1; h -= 2) {
-        demoRows.add({
-          'created_at': now.subtract(Duration(hours: h)).toIso8601String(),
-          'active_mode': 'sleep',
-          'pir_motion': h % 3 == 0,
-          'distance_cm': null,
-          'event_type': 'sleep_move',
-          'note': h % 3 == 0 ? 'Gece hafif dönme hareketi' : 'Sakin uyku dönemi',
-          if (user != null) 'user_id': user.id,
-        });
-      }
-
-      await Supabase.instance.client.from('sensor_logs').insert(demoRows);
-      await fetchSensorLogs();
-      return true;
-    } catch (e) {
-      debugPrint('generateDemoSensorData error: $e');
-      _errorMessage = e.toString();
-      _isSensorLogsLoading = false;
-      notifyListeners();
-      return false;
+  void _dispatchLiveOrBgNotification({
+    required String title,
+    required String body,
+    required String kind,
+    String? dedupKey,
+  }) {
+    if (PushBridge.instance.isAppInForeground) {
+      _pendingAlerts.add(LiveAlertEvent(title: title, body: body, kind: kind));
+    } else {
+      unawaited(PushBridge.instance.showSystemNotification(
+        title: title,
+        body: body,
+        kind: kind,
+        dedupKey: dedupKey,
+      ));
     }
+  }
+
+  void _emitAlarmDeduped(String text, {String? dedupKey}) {
+    final now = DateTime.now();
+    final normBody = text.trim().toLowerCase();
+    if (_lastAlarmAlertAt != null &&
+        now.difference(_lastAlarmAlertAt!).inSeconds < 25 &&
+        _lastAlarmBodyKey == normBody) {
+      return;
+    }
+    _lastAlarmAlertAt = now;
+    _lastAlarmBodyKey = normBody;
+    _dispatchLiveOrBgNotification(
+      title: 'Hatırlatıcı Zamanı!',
+      body: text,
+      kind: 'alarm',
+      dedupKey: dedupKey,
+    );
+  }
+
+  void _emitReportDeduped({
+    required String title,
+    required String body,
+    required String kind,
+    required String dedupKey,
+  }) {
+    final now = DateTime.now();
+    final recentSame = _lastReportAlertAt != null &&
+        now.difference(_lastReportAlertAt!).inSeconds < 6 &&
+        (_lastReportDedupKey == dedupKey || _lastReportDedupKey == 'bc_${title.hashCode}');
+    if (recentSame && dedupKey.startsWith('inbox_')) {
+      return;
+    }
+    if (_lastReportAlertAt != null &&
+        now.difference(_lastReportAlertAt!).inSeconds < 6 &&
+        _lastReportDedupKey == dedupKey) {
+      return;
+    }
+    _lastReportAlertAt = now;
+    _lastReportDedupKey = dedupKey;
+    _dispatchLiveOrBgNotification(title: title, body: body, kind: kind, dedupKey: dedupKey);
+  }
+
+  Future<void> _syncBackgroundPush() async {
+    final guardOn = _robotState?.activeModesList.contains('guard') ?? false;
+    await PushBridge.instance.syncFromSession(guardActive: guardOn);
   }
 
   @override
@@ -1504,6 +1763,7 @@ class SupabaseService extends ChangeNotifier {
     _safetyTimer?.cancel();
     _localCountdownTimer?.cancel();
     _aiPollTimer?.cancel();
+    _authSub?.cancel();
     _liveChannel?.unsubscribe();
     _dbChannel?.unsubscribe();
     super.dispose();

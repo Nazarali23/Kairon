@@ -96,6 +96,40 @@ class SupabaseClient:
             resp = await client.patch(url, json=payload)
             return resp.status_code in (200, 204)
 
+    async def mark_command_done_by_nonce(self, nonce: str, result: str) -> bool:
+        """LAN veya Realtime Broadcast ile islenen gorevi pc_commands tablosunda da tamamlandi isaretler."""
+        if not nonce:
+            return False
+        now_str = datetime.now(timezone.utc).isoformat()
+        payload = {
+            "status": CommandStatus.DONE.value,
+            "claimed_by": self.hostname,
+            "claimed_at": now_str,
+            "updated_at": now_str,
+            "result": result,
+        }
+        url = f"/rest/v1/pc_commands?nonce=eq.{nonce}"
+        try:
+            async with self._client() as client:
+                resp = await client.patch(url, json=payload)
+                return resp.status_code in (200, 204)
+        except Exception:
+            return False
+
+    async def get_robot_owner(self) -> Optional[str]:
+        """robot_state (id=1) tablosundaki sahip UUID'sini okur."""
+        url = "/rest/v1/robot_state?id=eq.1&select=owner_id"
+        try:
+            async with self._client() as client:
+                resp = await client.get(url)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if data:
+                        return data[0].get("owner_id")
+        except Exception:
+            pass
+        return None
+
     async def heartbeat(
         self,
         online: bool = True,

@@ -37,7 +37,14 @@ class RobotStateModel {
   final int pomodoroPhase; // 0: idle, 1: work, 2: break
   final int pomodoroRemSec;
   final bool pomodoroPaused;
+  final bool pomodoroAutoPaused;
+  final String ownerId;
   final int careIntervalMin;
+  final int careWaterMin;
+  final int careStretchMin;
+  final int careWaterRemSec;
+  final int careStretchRemSec;
+  final int careAlertType; // 0: yok, 1: su, 2: esneme
   final int pcSensorSide; // 0: otomatik, 1: sol, 2: sag
   final bool postureBad;
   final int? humanCm;
@@ -90,7 +97,14 @@ class RobotStateModel {
     this.pomodoroPhase = 0,
     this.pomodoroRemSec = 25 * 60,
     this.pomodoroPaused = false,
-    this.careIntervalMin = 45,
+    this.pomodoroAutoPaused = false,
+    this.ownerId = '',
+    this.careIntervalMin = 30,
+    this.careWaterMin = 30,
+    this.careStretchMin = 45,
+    this.careWaterRemSec = 30 * 60,
+    this.careStretchRemSec = 45 * 60,
+    this.careAlertType = 0,
     this.pcSensorSide = 0,
     this.postureBad = false,
     this.humanCm,
@@ -277,7 +291,33 @@ class RobotStateModel {
           (json['pomo_paused'] as bool?) ??
           prev?.pomodoroPaused ??
           false,
-      careIntervalMin: (json['care_interval_min'] as num?)?.toInt() ?? prev?.careIntervalMin ?? 45,
+      pomodoroAutoPaused: (json['pomo_auto_paused'] as bool?) ??
+          prev?.pomodoroAutoPaused ??
+          false,
+      ownerId: json.containsKey('owner_id')
+          ? (json['owner_id']?.toString() ?? '')
+          : (prev?.ownerId ?? ''),
+      careIntervalMin: (json['care_water_min'] as num?)?.toInt() ??
+          (json['care_interval_min'] as num?)?.toInt() ??
+          prev?.careWaterMin ??
+          prev?.careIntervalMin ??
+          30,
+      careWaterMin: (json['care_water_min'] as num?)?.toInt() ??
+          (json['care_interval_min'] as num?)?.toInt() ??
+          prev?.careWaterMin ??
+          30,
+      careStretchMin: (json['care_stretch_min'] as num?)?.toInt() ??
+          prev?.careStretchMin ??
+          45,
+      careWaterRemSec: (json['care_water_rem_sec'] as num?)?.toInt() ??
+          prev?.careWaterRemSec ??
+          (((json['care_water_min'] as num?)?.toInt() ?? prev?.careWaterMin ?? 30) * 60),
+      careStretchRemSec: (json['care_stretch_rem_sec'] as num?)?.toInt() ??
+          prev?.careStretchRemSec ??
+          (((json['care_stretch_min'] as num?)?.toInt() ?? prev?.careStretchMin ?? 45) * 60),
+      careAlertType: (json['care_alert_type'] as num?)?.toInt() ??
+          prev?.careAlertType ??
+          0,
       pcSensorSide: (json['pc_sensor_side'] as num?)?.toInt() ??
           (json['pc_side'] as num?)?.toInt() ??
           prev?.pcSensorSide ??
@@ -358,11 +398,19 @@ class RobotStateModel {
     int? pomodoroPhase,
     int? pomodoroRemSec,
     bool? pomodoroPaused,
+    bool? pomodoroAutoPaused,
+    String? ownerId,
     int? careIntervalMin,
+    int? careWaterMin,
+    int? careStretchMin,
+    int? careWaterRemSec,
+    int? careStretchRemSec,
+    int? careAlertType,
     int? pcSensorSide,
     bool? postureBad,
     int? humanCm,
     int? pcCm,
+    bool clearSonarDistances = false,
     String? localIp,
     int? lastLiveMs,
     bool? roomOccupied,
@@ -405,13 +453,20 @@ class RobotStateModel {
       pomodoroPhase: pomodoroPhase ?? this.pomodoroPhase,
       pomodoroRemSec: pomodoroRemSec ?? this.pomodoroRemSec,
       pomodoroPaused: pomodoroPaused ?? this.pomodoroPaused,
-      careIntervalMin: careIntervalMin ?? this.careIntervalMin,
+      pomodoroAutoPaused: pomodoroAutoPaused ?? this.pomodoroAutoPaused,
+      ownerId: ownerId ?? this.ownerId,
+      careIntervalMin: careWaterMin ?? careIntervalMin ?? this.careIntervalMin,
+      careWaterMin: careWaterMin ?? careIntervalMin ?? this.careWaterMin,
+      careStretchMin: careStretchMin ?? this.careStretchMin,
+      careWaterRemSec: careWaterRemSec ?? this.careWaterRemSec,
+      careStretchRemSec: careStretchRemSec ?? this.careStretchRemSec,
+      careAlertType: careAlertType ?? this.careAlertType,
       pcSensorSide: pcSensorSide ?? this.pcSensorSide,
       postureBad: postureBad ?? this.postureBad,
-      humanCm: humanCm ?? this.humanCm,
-      pcCm: pcCm ?? this.pcCm,
-      sonarLeftCm: sonarLeftCm,
-      sonarRightCm: sonarRightCm,
+      humanCm: clearSonarDistances ? null : (humanCm ?? this.humanCm),
+      pcCm: clearSonarDistances ? null : (pcCm ?? this.pcCm),
+      sonarLeftCm: clearSonarDistances ? null : sonarLeftCm,
+      sonarRightCm: clearSonarDistances ? null : sonarRightCm,
       localIp: localIp ?? this.localIp,
       lastLiveMs: lastLiveMs ?? this.lastLiveMs,
       core0Pct: core0Pct,

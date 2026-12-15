@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../services/supabase_service.dart';
 import '../../services/auth_service.dart';
+import '../../services/push_bridge.dart';
 import '../console/console_modal.dart';
 import '../pairing/pairing_dialog.dart';
 
@@ -151,7 +152,7 @@ class SettingsScreen extends StatelessWidget {
                           secondary: Icon(Icons.precision_manufacturing, color: state.servoEnabled ? const Color(0xFF00E5FF) : Colors.grey),
                           title: const Text('Servolar (Kafa Motorları)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                           subtitle: Text(
-                            state.servoEnabled ? 'Aktif — Pan/Tilt kafa hareketleri çalışıyor' : 'Kapalı — Motor PWM gücü kesildi (sessiz/tasarruf)',
+                            state.servoEnabled ? 'Aktif — Pan/Tilt kafa hareketleri çalışıyor' : 'Kapalı — Kafa hareketleri durduruldu (son konumda sabit)',
                             style: const TextStyle(fontSize: 11, color: Colors.grey),
                           ),
                           value: state.servoEnabled,
@@ -160,10 +161,17 @@ class SettingsScreen extends StatelessWidget {
                         ),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
-                          secondary: Icon(state.micEnabled ? Icons.mic : Icons.mic_off, color: state.micEnabled ? Colors.greenAccent : Colors.redAccent),
+                          secondary: Icon(
+                            (state.micEnabled && state.isModeActive('normal')) ? Icons.mic : Icons.mic_off,
+                            color: (state.micEnabled && state.isModeActive('normal')) ? Colors.greenAccent : Colors.redAccent,
+                          ),
                           title: const Text('Mikrofon (Ses Dinleme)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                           subtitle: Text(
-                            state.micEnabled ? 'Aktif — Ortam sesi ve sesli komutlar dinleniyor' : 'Kapalı — Mikrofon dinleme ve STT devre dışı',
+                            !state.isModeActive('normal')
+                                ? 'Durduruldu — Standart Asistan modu kapalı olduğu için dış dinleme kesildi'
+                                : (state.micEnabled
+                                    ? 'Aktif — Ortam sesi ve sesli komutlar dinleniyor'
+                                    : 'Kapalı — Mikrofon dinleme ve STT devre dışı'),
                             style: const TextStyle(fontSize: 11, color: Colors.grey),
                           ),
                           value: state.micEnabled,
@@ -288,6 +296,12 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
 
+                // 3B. ARKA PLAN PUSH BILDIRIMLERI
+                _PushSettingsCard(
+                  guardActive: state.activeModesList.contains('guard'),
+                ),
+                const SizedBox(height: 16),
+
                 // 4. HESAP VE CİHAZ EŞLEŞTİRME BİLGİSİ
                 Card(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -348,6 +362,134 @@ class SettingsScreen extends StatelessWidget {
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _PushSettingsCard extends StatefulWidget {
+  final bool guardActive;
+  const _PushSettingsCard({required this.guardActive});
+
+  @override
+  State<_PushSettingsCard> createState() => _PushSettingsCardState();
+}
+
+class _PushSettingsCardState extends State<_PushSettingsCard> {
+  PushStatus? _status;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  Future<void> _reload() async {
+    final st = await PushBridge.instance.checkStatus();
+    if (mounted) setState(() => _status = st);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = _status;
+    final bgOn = PushBridge.instance.bgEnabled;
+
+    return Card(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.notifications_active, color: Color(0xFF00E5FF), size: 22),
+                SizedBox(width: 8),
+                Text('Arka Plan Push Bildirimleri', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Bekçi modu açıkken hareket alarmları anında dinlenir; Bekçi kapalıyken sabit bildirim tutulmaz, rapor ve özetler pil dostu biçimde bildirilir.',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+            const Divider(height: 20),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Arka Plan & Rapor Bildirimleri', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+              subtitle: Text(
+                (st?.serviceRunning ?? false)
+                    ? 'Bekçi Aktif — Anlık güvenlik push dinleyicisi çalışıyor'
+                    : (bgOn
+                        ? 'Pil Dostu Mod — Sabit bildirim kapalı, rapor/özet bildirimleri açık'
+                        : 'Kapalı — Yalnızca uygulama açıkken bildirim'),
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+              value: bgOn,
+              activeColor: const Color(0xFF00E5FF),
+              onChanged: (val) async {
+                await PushBridge.instance.setBgEnabled(val);
+                if (val) {
+                  await PushBridge.instance.requestPermission();
+                  await PushBridge.instance.syncFromSession(guardActive: widget.guardActive, bgEnabled: true);
+                }
+                await _reload();
+              },
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  icon: Icon((st?.granted ?? false) ? Icons.check_circle : Icons.notifications, size: 16),
+                  label: Text((st?.granted ?? false) ? 'Bildirim İzni Açık' : 'Bildirim İzni Ver'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: (st?.granted ?? false) ? Colors.greenAccent : Colors.amberAccent,
+                  ),
+                  onPressed: () async {
+                    await PushBridge.instance.requestPermission();
+                    await PushBridge.instance.syncFromSession(guardActive: widget.guardActive);
+                    await _reload();
+                  },
+                ),
+                if (!(st?.batteryIgnored ?? true) && PushBridge.instance.isSupportedPlatform)
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.battery_charging_full, size: 16),
+                    label: const Text('Pil Kısıtlamasını Kaldır'),
+                    style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFF00E5FF)),
+                    onPressed: () async {
+                      await PushBridge.instance.openBatteryOptimizationSettings();
+                      await Future.delayed(const Duration(milliseconds: 600));
+                      await _reload();
+                    },
+                  ),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF00E5FF),
+                    foregroundColor: Colors.black,
+                  ),
+                  icon: const Icon(Icons.send_to_mobile, size: 16),
+                  label: const Text('Test Bildirimi Gönder'),
+                  onPressed: () async {
+                    final ok = await PushBridge.instance.showTestNotification();
+                    await _reload();
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          ok
+                              ? 'Test bildirimi Android bildirim paneline gönderildi!'
+                              : 'Bildirim izni verilmediği için gönderilemedi.',
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

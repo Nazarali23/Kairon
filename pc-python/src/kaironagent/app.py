@@ -6,6 +6,7 @@ KaironAgent Ana Uygulama Döngüsü
 - Sistem tepsisi ve masaüstü arayüzü sunar.
 """
 
+import os
 import sys
 import socket
 import signal
@@ -14,8 +15,10 @@ import logging
 import threading
 import json
 import re
+import tempfile
+import time
 from pathlib import Path
-from typing import Optional, Any
+from typing import Optional, Any, Dict, List
 
 from .config import load_config, AppConfig
 from .cloud.supabase import SupabaseClient
@@ -89,12 +92,21 @@ class KaironAgentApp:
             if ip:
                 self.robot_lan_ip = ip
         elif event == "pc_cmd":
+            req_owner = str(payload.get("owner_id") or payload.get("user_id") or "").strip()
+            if self.owner_id and req_owner and req_owner != self.owner_id:
+                logger.warning(
+                    f"[RT !] Sahip UUID uyusmuyor (Istek={req_owner[:8]} != PC={self.owner_id[:8]}), "
+                    "robotu /unpair ile ayni hesapla eslestirin."
+                )
+                return
             kind = str(payload.get("kind") or "").lower()
             if kind == "gesture":
+                logger.info(f"[RT PC_CMD] Sunum/gesture yakalandi: {payload.get('action')}")
                 asyncio.create_task(self._handle_lan_command(payload))
             else:
                 utt = (payload.get("utterance") or "").strip()
                 if utt:
+                    logger.info(f"[RT PC_CMD] Bulut komutu yakalandi: '{utt}'")
                     asyncio.create_task(self._handle_lan_command(payload))
         elif event == "who_is_there":
             await self.realtime.send_pc_hello()
@@ -127,7 +139,15 @@ class KaironAgentApp:
         async def _run_bg():
             result_msg, summary_body = await self._execute_task(utt)
             logger.info(f"[✓] Anlik gorev tamamlandi: {result_msg}")
+            if nonce:
+                await self.supabase.mark_command_done_by_nonce(nonce, result_msg)
             await self._deliver_result(utt, result_msg, summary_body)
+            await self.realtime.send_broadcast("pc_task_update", {
+                "id": str(data.get("nonce") or ""),
+                "status": "done",
+                "utterance": utt,
+                "result": result_msg,
+            })
 
         asyncio.create_task(_run_bg())
         return {"ok": True, "accepted": True}
@@ -148,17 +168,24 @@ class KaironAgentApp:
             await self.realtime.send_broadcast("say", {"text": result_msg[:250], "op_id": f"pc_{int(asyncio.get_event_loop().time()*1000)}"})
             await self.supabase.say(result_msg)
 
-        # 2. Mobil Uygulamaya Ozet Raporu Gonder (app_inbox)
+        # 2. Mobil Uygulamaya Ozet Raporu Gonder (app_inbox + anlik push/broadcast bildirimi)
         task_title = (task_title_raw or "").strip()
         for pfix in ["/ajan-yap", "/ajanyap", "/pc", "ajan yap", "ajan:"]:
             if task_title.lower().startswith(pfix):
                 task_title = task_title[len(pfix):].strip()
         inbox_title = f"Özet: {task_title[:45]}" if task_title else "PC Ajanı Raporu"
+        report_text = summary_body or result_msg
         await self.supabase.send_inbox_summary(
             title=inbox_title,
-            body=summary_body or result_msg,
+            body=report_text,
             user_id=self.owner_id
         )
+        await self.realtime.send_broadcast("pc_report_ready", {
+            "title": inbox_title,
+            "body": report_text[:500],
+            "kind": "summary",
+            "user_id": self.owner_id or "",
+        })
 
     async def start(self):
         self.running = True
@@ -182,6 +209,15 @@ class KaironAgentApp:
             self.gui.update_pairing_state(is_paired=bool(self.owner_id), owner_id=self.owner_id or "")
 
         # İlk heartbeat (IP ve WoL MAC adresini de yayinla)
+        try:
+            robot_owner = await self.supabase.get_robot_owner()
+            if robot_owner and self.owner_id and robot_owner != self.owner_id:
+                logger.warning(
+                    f"[UYARI] Robot Sahibi ({robot_owner[:8]}...) ile PC Sahibi ({self.owner_id[:8]}...) FARKLI! "
+                    "Alarmlar/LAN icin robot seri portunda '/unpair' yazip ayni hesapla eslestirin."
+                )
+        except Exception:
+            pass
         hb_ok = await self.supabase.heartbeat(
             online=True,
             busy=False,
@@ -222,8 +258,12 @@ class KaironAgentApp:
         """pc_agent_state tablosuna canlılık, LAN IP ve WoL MAC bilgisi atar."""
         while self.running:
             try:
+                prev_ip = self.local_ip
                 self.local_ip = get_local_lan_ip()
                 self.mac_address = get_active_mac_address(self.local_ip)
+                if prev_ip != self.local_ip:
+                    logger.info(f"[AĞ] PC yerel IP degisti: {prev_ip} -> {self.local_ip}")
+                    await self.realtime.send_pc_hello()
                 ok = await self.supabase.heartbeat(
                     online=True,
                     busy=False,
@@ -292,6 +332,14 @@ class KaironAgentApp:
                 await asyncio.sleep(sleep_interval)
 
     async def _process_command(self, cmd: Command):
+        if cmd.nonce and cmd.nonce in self._seen_lan_nonces:
+            logger.info(f"[-] Komut zaten LAN/Realtime uzerinden islendi, atlaniyor: {cmd.nonce}")
+            return
+        if cmd.nonce:
+            if len(self._seen_lan_nonces) > 200:
+                self._seen_lan_nonces.clear()
+            self._seen_lan_nonces.add(cmd.nonce)
+
         logger.info(f"[+] Yeni komut yakalandı: ID={cmd.id}, kind={cmd.kind}, utterance='{cmd.utterance}'")
 
         # 1. Atomik Sahiplenme (Claim)
@@ -361,30 +409,83 @@ class KaironAgentApp:
                     "Önemli Kurallar:\n"
                     "1. Dosya oluşturma, listeleme, silme, okuma, düzenleme gibi işlemleri MUTLAKA ilgili aracı çağırarak yap.\n"
                     "2. Asla aracı çağırmadan 'oluşturdum', 'sildim' veya 'dosya var' gibi uydurma cevaplar verme.\n"
-                    "3. Kullanıcı bir dosyayı (PDF, Word, metin belgesi, resim) 'gönder', 'telegrama at' veya 'telefona ilet' dediğinde 'send_telegram' aracını file_path parametresi ile çağırarak dosyayı kullanıcının Telegram'ına doğrudan ilet.\n"
-                    "4. Kullanıcı bir belgenin özetini, ekran analizini veya dosya içeriklerini sorduğunda sonucu detaylı ve net bir metin özeti olarak hazırla. Bu özetler otomatik olarak kullanıcının mobil uygulamasındaki 'Gelen Kutusu & Özetler' ekranına iletilir.\n"
-                    "5. Robotun seslendirmesi için son cevabın net, kısa ve Türkçe olsun. Markdown madde işareti (*, #, -) ve emoji kullanma."
+                    "3. EKRAN GÖRÜNTÜSÜ & DOSYA GÖNDERİMİ (TELEGRAM): Kullanıcı ekran görüntüsü alma/çekme veya gönderme ('ekran görüntüsü al', 'screenshot', 'ss al', 'ekranın resmini çek/at') isterse (Telegram kelimesini söylemese bile) MUTLAKA `capture_screen` (veya `analyze_screen(send_telegram=True)`) ve `send_telegram` aracını `file_path` ile çağırarak görüntüyü kullanıcının Telegram'ına gönder. Aynı şekilde PDF/Word/TXT gönderim isteklerini de `send_telegram` ile ilet.\n"
+                    "4. EKRAN / BELGE ÖZETİ (MOBİLE METİN): Kullanıcı resim/görüntü istemeden 'ekrandaki şeyleri özetle', 'ekranı özetle', 'ekranda ne var', 'AI IDE bitti mi' veya 'şu dosyayı özetle' gibi metin bazlı özet isterse `analyze_screen(send_telegram=False)` (veya `read_file`) çağır; Telegram'a resim GÖNDERME, okuduğun içeriği net, anlaşılır bir Türkçe **metin özeti** olarak yaz. Bu metin özeti otomatik olarak kullanıcının mobil Gelen Kutusu & Özetler ekranına ve bildirim olarak telefonuna gider.\n"
+                    "5. MASAÜSTÜ SİMGE / KLASÖR HİZALAMA: Kullanıcı masaüstündeki simgeleri hizalama/yerleştirme istediğinde `arrange_desktop_icons` çağır. Sağ tarafa kısayollar (`shortcuts`) ve sol tarafa klasör/dosyalar (`folders_and_files`) gibi iki taraflı yerleşim isterse tek çağrıda `left_target` ve `right_target` kullan! Alfabetik isterse `sort_by='alpha'` ver.\n"
+                    "6. HIZLI DOSYA ARAMA: Kullanıcı masaüstü, belgeler veya tüm sürücülerde (`C:`, `D:`, `E:`) bir dosya aradığında `list_files` YERİNE doğrudan `search_files(query=..., scope='all_drives')` çağır; bulduğun dosyanın tam yolunu `read_file(file_path=...)` ile okuyup özetle.\n"
+                    "7. YALNIZCA tanımlı araçların birebir tam adını kullan (asla boşluklu veya listede olmayan araç adı uydurma). Robotun durum cümlesi ('Bilgisayara tekrar iletti' vb.) gelirse işlem yapmadan kibarca yanıtla.\n"
+                    "8. Robotun seslendirmesi için son cevabın net, kısa ve Türkçe olsun. Markdown madde işareti (*, #, -) ve emoji kullanma."
                 )
 
-                messages = [
+                messages: List[Dict[str, Any]] = [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": clean_text}
                 ]
 
+                candidate_models: List[str] = []
+                for m in (self.config.planner.model, "openai/gpt-oss-20b", "openai/gpt-oss-120b"):
+                    if m and m not in candidate_models:
+                        candidate_models.append(m)
+                model_idx = 0
+
                 executed_tools_log = []
 
-                # Çok adımlı araç yürütme döngüsü (En fazla 4 adım)
-                for step in range(4):
-                    resp = await client.chat.completions.create(
-                        model=self.config.planner.model,
-                        messages=messages,
-                        tools=AGENT_TOOLS,
-                        tool_choice="auto",
-                        max_tokens=300,
-                        temperature=0.1
-                    )
+                # Çok adımlı araç yürütme döngüsü (En fazla 6 adım: arama -> okuma -> özetleme)
+                for step in range(6):
+                    resp = None
+                    while model_idx < len(candidate_models):
+                        active_model = candidate_models[model_idx]
+                        try:
+                            resp = await client.chat.completions.create(
+                                model=active_model,
+                                messages=messages,
+                                tools=AGENT_TOOLS,
+                                tool_choice="auto",
+                                max_tokens=550,
+                                temperature=0.1
+                            )
+                            break
+                        except Exception as call_err:
+                            err_l = str(call_err).lower()
+                            retryable = any(
+                                tok in err_l
+                                for tok in (
+                                    "tool_use_failed",
+                                    "invalid_request_error",
+                                    "rate_limit",
+                                    "429",
+                                    "model_not_found",
+                                    "decommissioned",
+                                    "error code: 400",
+                                )
+                            )
+                            if retryable and model_idx + 1 < len(candidate_models):
+                                next_model = candidate_models[model_idx + 1]
+                                logger.warning(
+                                    f"[PLANLAYICI] {active_model} araç çağrısı hatası ({call_err}); yedek modele geçiliyor: {next_model}"
+                                )
+                                model_idx += 1
+                                continue
+                            raise
+
                     assistant_msg = resp.choices[0].message
-                    messages.append(assistant_msg)
+                    asst_entry: Dict[str, Any] = {
+                        "role": "assistant",
+                        "content": assistant_msg.content or ""
+                    }
+                    if assistant_msg.tool_calls:
+                        asst_entry["tool_calls"] = [
+                            {
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.function.name,
+                                    "arguments": tc.function.arguments or "{}",
+                                },
+                            }
+                            for tc in assistant_msg.tool_calls
+                        ]
+                    messages.append(asst_entry)
 
                     if not assistant_msg.tool_calls:
                         # Araç çağrısı yok, nihai cevap üretildi
@@ -393,12 +494,10 @@ class KaironAgentApp:
                         clean_say = re.sub(r'[*#_`~>]', '', final_reply).strip()
                         clean_say = " ".join(clean_say.split())
 
-                        report_parts = [f"Görev: {clean_text}"]
+                        report_parts = [final_reply]
                         if executed_tools_log:
-                            report_parts.append("\nYürütülen Sistem Araçları:")
-                            for t_log in executed_tools_log:
-                                report_parts.append(f"  • {t_log}")
-                        report_parts.append(f"\nSonuç:\n{final_reply}")
+                            report_parts.append("\n---\nGörev: " + clean_text)
+                            report_parts.append("Araçlar: " + " | ".join(executed_tools_log))
 
                         return clean_say, "\n".join(report_parts)
 
@@ -447,23 +546,135 @@ class KaironAgentApp:
             res = await dispatch_tool("presentation_control", {"action": "lock_screen"}, config=self.config)
             return res.get("message", "PC ekranı kilitlendi."), str(res)
 
-        # 1) Ekran Görüntüsü / OCR Analizi / Telegram
-        if any(w in u_lower for w in ["ekran", "görüntü", "goruntu", "screenshot", "ss al", "resmini al"]):
-            is_telegram = any(w in u_lower for w in ["telegram", "fotoğraf", "resim olarak"])
-            if any(w in u_lower for w in ["analiz", "durum", "bitti mi", "çalışıyor mu", "ocr", "özet", "ozet"]):
-                res = await dispatch_tool("analyze_screen", {"custom_question": clean_text, "send_telegram": is_telegram}, config=self.config)
-                speech = "Ekran analiz edildi, durum mobil gelen kutunuza iletildi."
-                report = f"Ekran Analizi ve OCR:\n{res.get('ocr_text', '')[:1200]}\n\n{res.get('telegram_status', '')}"
+        # 1) Ekran Görüntüsü (Telegram) / Ekran OCR Metin Özeti (Mobil)
+        if any(w in u_lower for w in ["ekran", "görüntü", "goruntu", "screenshot", "ss al", "resmini", "ekrandaki"]):
+            wants_summary = any(w in u_lower for w in [
+                "özet", "ozet", "analiz", "durum", "bitti mi", "çalışıyor mu",
+                "ocr", "ne var", "neler var", "ne yazıyor", "ne yaziyor", "oku", "neler oluyor"
+            ])
+            wants_screenshot = any(w in u_lower for w in [
+                "ekran görüntüsü", "ekran goruntusu", "görüntü", "goruntu",
+                "screenshot", "ss al", "resim", "resmini", "fotoğraf", "fotograf", "foto", "telegram"
+            ])
+            if wants_summary:
+                res = await dispatch_tool("analyze_screen", {"custom_question": clean_text, "send_telegram": wants_screenshot}, config=self.config)
+                ocr_raw = (res.get("ocr_text") or "").strip()
+                ocr_clean = "\n".join(line.strip() for line in ocr_raw.splitlines() if line.strip())
+                summary_text = ocr_clean[:2000] if ocr_clean else "Ekranda okunabilir metin bulunamadı."
+                speech = (
+                    "Ekran görüntüsü Telegram'a gönderildi ve ekran özeti mobil uygulamanıza iletildi."
+                    if wants_screenshot
+                    else "Ekrandaki içerikler okundu ve metin özeti mobil uygulamanıza gönderildi."
+                )
+                tg_note = f"\n\nTelegram: {res.get('telegram_status')}" if res.get("telegram_status") else ""
+                report = f"Ekran Özeti:\n{summary_text}{tg_note}"
                 return speech, report
-            else:
+            elif wants_screenshot:
                 res = await dispatch_tool("capture_screen", {"save_filename": "Ekran_Goruntusu.png", "folder": "desktop"}, config=self.config)
-                if is_telegram and res.get("status") == "ok":
-                    tg_res = await dispatch_tool("send_telegram", {"message": "Ekran görüntüsü", "photo_path": res.get("path")}, config=self.config)
-                    return f"Ekran görüntüsü alındı ve Telegram'a gönderildi.", f"Telegram: {tg_res.get('message')}"
-                return res.get("message", "Ekran görüntüsü masaüstüne kaydedildi."), str(res)
+                if res.get("status") == "ok":
+                    tg_res = await dispatch_tool("send_telegram", {"message": "Kairon Ekran Görüntüsü", "photo_path": res.get("path")}, config=self.config)
+                    tg_msg = tg_res.get("message", "")
+                    return "Ekran görüntüsü alındı ve Telegram'a gönderildi.", f"Ekran görüntüsü masaüstüne kaydedildi ve Telegram'a gönderildi.\nTelegram: {tg_msg}"
+                return res.get("message", "Ekran görüntüsü alınamadı."), str(res)
+
+        # 1B) Masaustu Simge / Klasor Gorsel Hizalama (tekli veya sag/sol ayri gruplar)
+        align_words = ("hizala", "hizali", "hizalı", "yan yana", "yanyana", "alt alta", "altalta")
+        place_match = (
+            any(w in u_lower for w in ("yerleştir", "yerlestir", "sırala", "sirala", "diz", "taşı", "tasi"))
+            and any(k in u_lower for k in ("orta", "yan", "alt", "hizal", "simge", "ikon", "klasör", "klasor", "kısayol", "kisayol", "sağ", "sag", "sol"))
+        )
+        if any(w in u_lower for w in align_words) or place_match:
+            arr_sort = "alpha" if any(w in u_lower for w in ("alfa", "alfabetik", "a-z")) else "visual"
+            has_left_right_split = (
+                any(w in u_lower for w in ("kısayol", "kisayol"))
+                and any(w in u_lower for w in ("sağ", "sag"))
+                and "sol" in u_lower
+            )
+            if has_left_right_split:
+                res = await dispatch_tool(
+                    "arrange_desktop_icons",
+                    {
+                        "target": "all",
+                        "region": "all",
+                        "layout": "vertical",
+                        "position": "top_left",
+                        "sort_by": arr_sort,
+                        "left_target": "folders_and_files",
+                        "right_target": "shortcuts",
+                    },
+                    config=self.config,
+                )
+                return res.get("message", "Masaüstü kısayolları sağa, klasör ve dosyalar sola yerleştirildi."), str(res)
+
+            if any(w in u_lower for w in ("kısayol", "kisayol")):
+                arr_target = "shortcuts"
+            elif any(w in u_lower for w in ("simge", "ikon")):
+                arr_target = "all"
+            elif "dosya" in u_lower and "klasör" not in u_lower and "klasor" not in u_lower:
+                arr_target = "files"
+            else:
+                arr_target = "folders"
+
+            if any(w in u_lower for w in ("ortada", "ortadaki", "tam orta", "merkez")):
+                arr_region = "center"
+            elif any(w in u_lower for w in ("solda", "sol tarafta")):
+                arr_region = "left"
+            elif any(w in u_lower for w in ("sağda", "sagda", "sağ tarafta", "sag tarafta")):
+                arr_region = "right"
+            elif any(w in u_lower for w in ("üstte", "ustte", "üst ortada", "ust ortada")):
+                arr_region = "top"
+            elif "altta" in u_lower:
+                arr_region = "bottom"
+            else:
+                arr_region = "all"
+
+            arr_layout = "vertical" if any(w in u_lower for w in ("alt alta", "altalta", "dikey")) else "horizontal"
+            if any(w in u_lower for w in ("sağ tarafa", "sag tarafa", "sağa", "saga", "sağ üst", "sag ust")):
+                arr_pos = "top_right"
+                if "alt" not in u_lower:
+                    arr_layout = "vertical" if "yan yana" not in u_lower else "horizontal"
+            elif any(w in u_lower for w in ("sol tarafa", "sola", "sol üst", "sol ust")):
+                arr_pos = "top_left"
+            elif any(w in u_lower for w in ("üst orta", "ust orta")):
+                arr_pos = "top_center"
+            elif any(w in u_lower for w in ("alt orta", "aşağı", "asagi")):
+                arr_pos = "bottom_center"
+            elif any(w in u_lower for w in ("kenar",)):
+                arr_pos = "top_left"
+            else:
+                arr_pos = "center"
+
+            res = await dispatch_tool(
+                "arrange_desktop_icons",
+                {
+                    "target": arr_target,
+                    "region": arr_region,
+                    "layout": arr_layout,
+                    "position": arr_pos,
+                    "sort_by": arr_sort,
+                },
+                config=self.config,
+            )
+            return res.get("message", "Masaüstü simgeleri hizalandı."), str(res)
+
+        # 1C) Hizli Dosya Arama & Oku/Ozetle Fallback
+        if any(w in u_lower for w in ("ara", "bul")) and any(w in u_lower for w in ("dosya", "belge", "pdf", "word", "sürücü", "surucu", "masaüstü", "masaustu")):
+            q_m = re.search(r'["\']([^"\']+)["\']', clean_text) or re.search(r'([\w\sçğıöşüÇĞİÖŞÜ\-]+?)\s+(adlı|adli|isimli)\s+dosy', clean_text, re.IGNORECASE)
+            q_str = q_m.group(1).strip() if q_m else clean_text
+            scope_val = "all_drives" if any(w in u_lower for w in ("tüm sürücü", "tum surucu", "sürücü", "surucu", "bilgisayar")) else target_fol
+            res = await dispatch_tool("search_files", {"query": q_str, "scope": scope_val}, config=self.config)
+            matches = res.get("matches") or []
+            if matches and any(w in u_lower for w in ("oku", "özet", "ozet", "içerik", "icerik")):
+                first_path = matches[0]["path"]
+                r_res = await dispatch_tool("read_file", {"file_path": first_path}, config=self.config)
+                content = (r_res.get("content") or "").strip()
+                if content:
+                    snippet = " ".join(content.split())[:400]
+                    return f"{matches[0]['name']} bulundu ve özeti çıkarıldı: {snippet}", f"Dosya: {first_path}\n\n{content[:1500]}"
+            return res.get("message", "Dosya araması tamamlandı."), str(res)
 
         # 2) Dosya Listeleme / Sayma (kaç tane, listele, göster)
-        if any(w in u_lower for w in ["kaç", "kac", "say", "listele", "neler var", "ne var", "adlarını", "isimlerini"]):
+        if any(w in u_lower for w in ["kaç", "kac", "listele", "neler var", "ne var", "adlarını", "isimlerini", "sayısını", "sayisini"]) or re.search(r'\bsay\b', u_lower):
             ext = "*"
             if "pdf" in u_lower:
                 ext = ".pdf"
@@ -546,6 +757,96 @@ class KaironAgentApp:
         # Genel Yedek
         return f"'{clean_text}' görevi için uygun işlem belirlendi.", f"Görev: {clean_text}"
 
+def _instance_meta_path(port: int = 48199) -> Path:
+    return Path(tempfile.gettempdir()) / f"kaironagent_{port}.json"
+
+
+def _write_instance_meta(is_headless: bool, port: int = 48199) -> None:
+    try:
+        _instance_meta_path(port).write_text(
+            json.dumps({"pid": os.getpid(), "headless": bool(is_headless)}),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def _find_pid_on_port_nt(port: int) -> Optional[int]:
+    if os.name != "nt":
+        return None
+    try:
+        import subprocess
+
+        out = subprocess.check_output(
+            ["netstat", "-ano", "-p", "TCP"],
+            text=True,
+            errors="ignore",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[1].endswith(f":{port}") and parts[3] == "LISTENING":
+                return int(parts[4])
+    except Exception:
+        pass
+    return None
+
+
+def _terminate_existing_instance(port: int = 48199) -> bool:
+    """Portu tutan onceki KaironAgent surecini temizce sonlandirir."""
+    target_pid: Optional[int] = None
+    try:
+        meta_file = _instance_meta_path(port)
+        if meta_file.exists():
+            data = json.loads(meta_file.read_text(encoding="utf-8"))
+            pid = int(data.get("pid") or 0)
+            if pid > 0 and pid != os.getpid():
+                target_pid = pid
+    except Exception:
+        pass
+
+    if target_pid is None:
+        pid = _find_pid_on_port_nt(port)
+        if pid and pid != os.getpid():
+            target_pid = pid
+
+    if not target_pid:
+        return False
+
+    try:
+        if os.name == "nt":
+            import subprocess
+
+            subprocess.run(
+                ["taskkill", "/PID", str(target_pid), "/F", "/T"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            os.kill(target_pid, signal.SIGTERM)
+        for _ in range(20):
+            time.sleep(0.15)
+            s = acquire_single_instance_lock(port)
+            if s is not None:
+                s.close()
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _show_win_msg(title: str, text: str, flags: int = 0x10) -> int:
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            return int(ctypes.windll.user32.MessageBoxW(0, text, title, flags))
+        except Exception:
+            pass
+    return 0
+
+
 def acquire_single_instance_lock(port: int = 48199) -> Optional[socket.socket]:
     """Aynı anda birden fazla ajan oturumunun çalışmasını engellemek için yerel soket kilidi alır."""
     try:
@@ -556,61 +857,104 @@ def acquire_single_instance_lock(port: int = 48199) -> Optional[socket.socket]:
     except OSError:
         return None
 
+
 def main():
+    is_headless = "--headless" in sys.argv
     lock_socket = acquire_single_instance_lock()
     if not lock_socket:
-        logger.warning("[!] KaironAgent zaten bu bilgisayarda arka planda çalışıyor. İkinci oturum açılmadı.")
-        return
-
-    is_headless = "--headless" in sys.argv
-
-    app = KaironAgentApp()
-
-    if is_headless:
-        # CLI / Konsol Modu
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
-        def shutdown(sig, frame):
-            logger.info(f"Sinyal alındı ({sig}), durduruluyor...")
-            app.stop()
-            for task in asyncio.all_tasks(loop):
-                task.cancel()
-
-        signal.signal(signal.SIGINT, shutdown)
-        signal.signal(signal.SIGTERM, shutdown)
-
+        # Onceki oturum headless ise veya kullanici GUI icin degistirmeyi onaylarsa devral
+        prev_headless = False
         try:
-            loop.run_until_complete(app.start())
-        except KeyboardInterrupt:
+            meta_file = _instance_meta_path()
+            if meta_file.exists():
+                prev_headless = bool(json.loads(meta_file.read_text(encoding="utf-8")).get("headless"))
+        except Exception:
             pass
-        finally:
-            loop.close()
-    else:
-        # Görsel Masaüstü Uygulaması (GUI Modu)
-        from .ui.main_window import AgentMainWindow
 
-        gui = AgentMainWindow(app, on_close_callback=app.stop)
-        app.gui = gui
+        should_replace = False
+        if not is_headless:
+            if prev_headless or "--replace" in sys.argv:
+                should_replace = True
+            else:
+                ans = _show_win_msg(
+                    "KaironAgent",
+                    "KaironAgent zaten bu bilgisayarda çalışıyor.\n\nÖnceki oturumu kapatıp yenisini açmak ister misiniz?",
+                    0x24,  # MB_YESNO | MB_ICONQUESTION
+                )
+                should_replace = (ans == 6)  # IDYES
 
-        loop = asyncio.new_event_loop()
+        if should_replace:
+            _terminate_existing_instance()
+            lock_socket = acquire_single_instance_lock()
 
-        def run_async():
+        if not lock_socket:
+            logger.warning("[!] KaironAgent zaten bu bilgisayarda arka planda çalışıyor. İkinci oturum açılmadı.")
+            return
+
+    _write_instance_meta(is_headless)
+
+    try:
+        app = KaironAgentApp()
+
+        if is_headless:
+            # CLI / Konsol Modu
+            loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
+
+            def shutdown(sig, frame):
+                logger.info(f"Sinyal alındı ({sig}), durduruluyor...")
+                app.stop()
+                for task in asyncio.all_tasks(loop):
+                    task.cancel()
+
+            signal.signal(signal.SIGINT, shutdown)
+            signal.signal(signal.SIGTERM, shutdown)
+
             try:
                 loop.run_until_complete(app.start())
-            except Exception as e:
-                logger.error(f"Arka plan motor hatası: {e}")
+            except KeyboardInterrupt:
+                pass
+            finally:
+                loop.close()
+        else:
+            # Görsel Masaüstü Uygulaması (GUI Modu)
+            from .ui.main_window import AgentMainWindow
 
-        t = threading.Thread(target=run_async, daemon=True)
-        t.start()
+            gui = AgentMainWindow(app, on_close_callback=app.stop)
+            app.gui = gui
 
+            loop = asyncio.new_event_loop()
+
+            def run_async():
+                asyncio.set_event_loop(loop)
+                try:
+                    loop.run_until_complete(app.start())
+                except Exception as e:
+                    logger.error(f"Arka plan motor hatası: {e}")
+
+            t = threading.Thread(target=run_async, daemon=True)
+            t.start()
+
+            try:
+                gui.run()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                app.stop()
+    except Exception as exc:
+        logger.exception("KaironAgent başlatma hatası:")
         try:
-            gui.run()
-        except KeyboardInterrupt:
+            err_log = Path(__file__).resolve().parents[2] / "kaironagent_error.log"
+            err_log.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+        except Exception:
             pass
-        finally:
-            app.stop()
+        if not is_headless:
+            _show_win_msg("KaironAgent Başlatma Hatası", f"Ajan başlatılamadı:\n{exc}", 0x10)
+    finally:
+        try:
+            lock_socket.close()
+        except Exception:
+            pass
 
 if __name__ == "__main__":
     main()

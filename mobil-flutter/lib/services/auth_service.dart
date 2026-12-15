@@ -1,13 +1,16 @@
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'push_bridge.dart';
 
 class AuthService extends ChangeNotifier {
   User? _currentUser;
   bool _isLoading = false;
+  bool _isPasswordRecovery = false;
   String? _errorMessage;
 
   User? get currentUser => _currentUser;
   bool get isAuthenticated => _currentUser != null;
+  bool get isPasswordRecovery => _isPasswordRecovery;
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
 
@@ -16,6 +19,11 @@ class AuthService extends ChangeNotifier {
       _currentUser = Supabase.instance.client.auth.currentUser;
       Supabase.instance.client.auth.onAuthStateChange.listen((data) {
         _currentUser = data.session?.user;
+        if (data.event == AuthChangeEvent.passwordRecovery) {
+          _isPasswordRecovery = true;
+        } else if (data.event == AuthChangeEvent.signedOut) {
+          _isPasswordRecovery = false;
+        }
         notifyListeners();
       });
     } catch (_) {
@@ -77,7 +85,146 @@ class AuthService extends ChangeNotifier {
   Future<void> signOut() async {
     await Supabase.instance.client.auth.signOut();
     _currentUser = null;
+    _isPasswordRecovery = false;
+    await PushBridge.instance.syncFromSession(guardActive: false);
     notifyListeners();
+  }
+
+  /// E-posta adresine şifre sıfırlama bağlantısı / kodu gönderir (uygulama deep link destekli)
+  Future<bool> sendPasswordReset(String email) async {
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      await Supabase.instance.client.auth.resetPasswordForEmail(
+        email.trim(),
+        redirectTo: 'kairon://reset-callback',
+      );
+      return true;
+    } on AuthException catch (e) {
+      _errorMessage = e.message;
+      return false;
+    } catch (e) {
+      _errorMessage = 'Sıfırlama isteği gönderilemedi: $e';
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Maildeki link (localhost dahil) veya OTP kodunu uygulama içinde doğrulayıp şifre sıfırlama oturumu açar
+  Future<bool> verifyRecoveryTokenOrUrl({
+    required String email,
+    required String input,
+  }) async {
+    final raw = input.trim();
+    if (raw.isEmpty) {
+      _errorMessage = 'Lütfen e-postadaki kodu veya bağlantıyı yapıştırın.';
+      notifyListeners();
+      return false;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final looksLikeUrl = raw.contains('://') ||
+          raw.contains('code=') ||
+          raw.contains('access_token=') ||
+          raw.contains('token_hash=') ||
+          raw.startsWith('localhost');
+
+      if (looksLikeUrl) {
+        var normalized = raw;
+        if (normalized.startsWith('localhost')) {
+          normalized = 'http://$normalized';
+        } else if (!normalized.contains('://')) {
+          normalized = 'kairon://reset-callback${normalized.startsWith('?') || normalized.startsWith('#') ? '' : '?'}$normalized';
+        }
+        final uri = Uri.parse(normalized);
+        final tokenHash = uri.queryParameters['token_hash'];
+        if (tokenHash != null && tokenHash.isNotEmpty) {
+          final res = await Supabase.instance.client.auth.verifyOTP(
+            type: OtpType.recovery,
+            tokenHash: tokenHash,
+          );
+          if (res.session != null) {
+            _currentUser = res.session!.user;
+            _isPasswordRecovery = true;
+            return true;
+          }
+          _errorMessage = 'Bağlantı doğrulandı ancak oturum oluşturulamadı.';
+          return false;
+        }
+
+        final res = await Supabase.instance.client.auth.getSessionFromUrl(uri);
+        _currentUser = res.session.user;
+        _isPasswordRecovery = true;
+        return true;
+      }
+
+      if (email.trim().isEmpty) {
+        _errorMessage = 'Kod ile doğrulama için e-posta adresinizi girin.';
+        return false;
+      }
+
+      final res = await Supabase.instance.client.auth.verifyOTP(
+        email: email.trim(),
+        token: raw.replaceAll(RegExp(r'\s+'), ''),
+        type: OtpType.recovery,
+      );
+      if (res.session != null) {
+        _currentUser = res.session!.user;
+        _isPasswordRecovery = true;
+        return true;
+      }
+      _errorMessage = 'Geçersiz veya süresi dolmuş kurtarma kodu.';
+      return false;
+    } on AuthException catch (e) {
+      _errorMessage = e.message;
+      return false;
+    } catch (e) {
+      _errorMessage = 'Kurtarma doğrulanamadı: $e';
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Aktif şifre sıfırlama oturumunda kullanıcının yeni parolasını kaydeder
+  Future<bool> updatePassword(String newPassword) async {
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final res = await Supabase.instance.client.auth.updateUser(
+        UserAttributes(password: newPassword),
+      );
+      if (res.user != null) {
+        _currentUser = res.user;
+      }
+      _isPasswordRecovery = false;
+      return true;
+    } on AuthException catch (e) {
+      _errorMessage = e.message;
+      return false;
+    } catch (e) {
+      _errorMessage = 'Şifre güncellenemedi: $e';
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> cancelPasswordRecovery() async {
+    _isPasswordRecovery = false;
+    await signOut();
   }
 
   /// 6 Haneli PIN veya QR kod ile gelen cihazı sahiplenme (Device Claiming)
@@ -158,8 +305,10 @@ class AuthService extends ChangeNotifier {
         }
 
         final robotPin = (robotRow['pairing_token'] as String?)?.trim();
-        // PIN doğrulaması: Sadece girilen PIN eşleşiyorsa (veya varsayılan 849201 ise) bağla
-        final isPinMatch = (robotPin != null && robotPin.isNotEmpty && robotPin == token) || token == "849201";
+        // PIN doğrulaması: Eğer robot zaten yeni PIN ürettiyse birebir o PIN gerekir; aksi halde varsayılan PIN 849201 kabul edilir
+        final isPinMatch = (robotPin != null && robotPin.isNotEmpty)
+            ? (robotPin == token)
+            : (token == "849201");
 
         if (isPinMatch) {
           await Supabase.instance.client.from('robot_state').update({

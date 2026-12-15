@@ -108,7 +108,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   Widget build(BuildContext context) {
     final service = context.watch<SupabaseService>();
+    final auth = context.watch<AuthService>();
     final state = service.robotState;
+    final curUid = auth.currentUser?.id ?? '';
+    final ownerMismatch = state != null && state.ownerId.isNotEmpty && curUid.isNotEmpty && state.ownerId != curUid;
 
     return Scaffold(
       appBar: AppBar(
@@ -155,6 +158,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 children: [
                   // Durum Rozetleri (Robot, Oda, PC)
                   _buildStatusBadges(state, service.isPcOnline),
+                  if (ownerMismatch) ...[
+                    const SizedBox(height: 12),
+                    Card(
+                      color: Colors.amberAccent.withAlpha(20),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: BorderSide(color: Colors.amberAccent.withAlpha(120)),
+                      ),
+                      child: const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: Row(
+                          children: [
+                            Icon(Icons.link_off, color: Colors.amberAccent, size: 22),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Robot başka bir hesapla eşleşmiş görünüyor (Alarmlar, Telemetri ve LAN komutları bu yüzden engellenir). Robot seri portuna /unpair yazıp sağ üstteki QR ikonuyla bu hesaba bağlayın.',
+                                style: TextStyle(fontSize: 11, color: Colors.amberAccent),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
 
                   // PC Guc (Wake-on-LAN) ve Offline Gorev Kuyrugu Hizli Karti
@@ -669,9 +697,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   onSelected: (v) => service.setHardwareSettings(servoEnabled: v),
                 ),
                 FilterChip(
-                  avatar: Icon(state.micEnabled ? Icons.mic : Icons.mic_off, size: 16, color: state.micEnabled ? Colors.black : Colors.grey),
-                  label: const Text('Mikrofon', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                  selected: state.micEnabled,
+                  avatar: Icon(
+                    (state.micEnabled && state.isModeActive('normal')) ? Icons.mic : Icons.mic_off,
+                    size: 16,
+                    color: (state.micEnabled && state.isModeActive('normal')) ? Colors.black : Colors.grey,
+                  ),
+                  label: Text(
+                    state.isModeActive('normal') ? 'Mikrofon' : 'Mikrofon (Asistan Kapalı)',
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                  ),
+                  selected: state.micEnabled && state.isModeActive('normal'),
                   selectedColor: Colors.greenAccent,
                   onSelected: (v) => service.setHardwareSettings(micEnabled: v),
                 ),

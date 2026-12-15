@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../services/supabase_service.dart';
+import '../../services/push_bridge.dart';
 import '../../core/constants.dart';
 import '../../models/robot_state_model.dart';
 import 'pc_power_card.dart';
@@ -160,24 +161,10 @@ class ModesScreen extends StatelessWidget {
                     _buildCareControls(service, state, color),
                   ],
 
-                  // BEKCI MODU DURUM ROZETI
+                  // BEKCI MODU DURUM ROZETI & ARKA PLAN PUSH KONTROLU
                   if (mode == RobotModes.guard && isSelected) ...[
                     const Divider(height: 1, color: Colors.white12),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                      child: Row(
-                        children: [
-                          Icon(Icons.notifications_active, size: 16, color: color),
-                          const SizedBox(width: 8),
-                          const Expanded(
-                            child: Text(
-                              'PIR sensörüyle hareket nöbeti + Ultrasonik ile mesafe ölçümü. Algılanan hareketler anlık bildirim ve Özetler kutusuna düşer.',
-                              style: TextStyle(fontSize: 11, color: Colors.white70),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    _GuardPushStatusBanner(color: color),
                   ],
 
                   // GECE & UYKU MODU DURUM ROZETI & ALARM TEKRAR SURESI
@@ -240,8 +227,10 @@ class ModesScreen extends StatelessWidget {
     bool isSelected,
   ) {
     final phaseLabel = state.pomodoroPhase == 1
-        ? (state.pomodoroPaused ? 'DURAKLATILDI' : 'ÇALIŞMA AKTİF')
-        : (state.pomodoroPhase == 2 ? 'DİNLENME (GÖZLER AÇIK)' : 'HAZIR');
+        ? (state.pomodoroPaused
+            ? (state.pomodoroAutoPaused ? 'UZAKLAŞTI (>70cm)' : 'DURAKLATILDI')
+            : 'ÇALIŞMA AKTİF')
+        : (state.pomodoroPhase == 2 ? 'DİNLENME (SENSÖR KAPALI)' : 'HAZIR');
 
     final pcSideTxt = state.pcSensorSide == 1
         ? 'SOL Sensör (PC) | SAĞ Sensör (Siz)'
@@ -338,13 +327,21 @@ class ModesScreen extends StatelessWidget {
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          state.postureBad
-                              ? 'DİKKAT: Ekrana çok yaklaştınız (Siz: ${state.humanCm ?? "<35"} cm | PC: ${state.pcCm != null ? "${state.pcCm} cm" : "-"})! Uzaklaşana kadar robot uyarır.'
-                              : 'Siz: ${state.humanCm != null ? "${state.humanCm} cm" : "-"} • PC: ${state.pcCm != null ? "${state.pcCm} cm" : "-"} • $pcSideTxt',
+                          state.pomodoroAutoPaused
+                              ? 'Çalışmaya devam edin lütfen (>70 cm uzaklaştınız) — Masa başına dönünce sayaç devam eder.'
+                              : (state.postureBad
+                                  ? 'DİKKAT: Ekrana çok yaklaştınız (${state.humanCm ?? "<35"} cm)! Göz sağlığınız için uzaklaşın.'
+                                  : (state.pomodoroPhase == 2
+                                      ? 'Mola süresi: Robot gözleri açık dinleniyor, ultrasonik ölçüm kapalı.'
+                                      : 'Siz: ${state.humanCm != null ? "${state.humanCm} cm" : "-"} • PC: ${state.pcCm != null ? "${state.pcCm} cm" : "-"} • $pcSideTxt')),
                           style: TextStyle(
                             fontSize: 11,
-                            color: state.postureBad ? Colors.redAccent : Colors.white70,
-                            fontWeight: state.postureBad ? FontWeight.bold : FontWeight.normal,
+                            color: state.postureBad
+                                ? Colors.redAccent
+                                : (state.pomodoroAutoPaused ? Colors.amberAccent : Colors.white70),
+                            fontWeight: (state.postureBad || state.pomodoroAutoPaused)
+                                ? FontWeight.bold
+                                : FontWeight.normal,
                           ),
                         ),
                       ),
@@ -401,7 +398,20 @@ class ModesScreen extends StatelessWidget {
                         ),
                         icon: const Icon(Icons.sensors, size: 15),
                         label: const Text('Sensör Kalibre', style: TextStyle(fontSize: 11)),
-                        onPressed: () => service.recalibrateSonar(),
+                        onPressed: () async {
+                          final ok = await service.recalibrateSonar();
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                ok
+                                    ? '90° çift sensör yeniden kalibre ediliyor (yakın taraf = PC)...'
+                                    : 'Kalibrasyon komutu gönderilemedi, bağlantıyı kontrol edin.',
+                              ),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -596,29 +606,280 @@ class ModesScreen extends StatelessWidget {
     );
   }
 
+  String _fmtSec(int sec) {
+    final s = sec.clamp(0, 36000);
+    final mm = (s ~/ 60).toString().padLeft(2, '0');
+    final ss = (s % 60).toString().padLeft(2, '0');
+    return '$mm:$ss';
+  }
+
   Widget _buildCareControls(SupabaseService service, RobotStateModel state, Color color) {
-    final options = [15, 30, 45, 60];
+    final waterOpts = [5, 15, 30, 45, 60, 90];
+    final stretchOpts = [15, 30, 45, 60, 90, 120];
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Su içme ve esneme hatırlatma sıklığı:',
-            style: TextStyle(fontSize: 12, color: Colors.white70),
+          // 1) SU ICME HATIRLATICISI
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0E1828),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.cyanAccent.withAlpha(80)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.water_drop, size: 17, color: Colors.cyanAccent),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        'Su İçme Hatırlatıcısı (Su Damlası)',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.cyanAccent),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.cyanAccent.withAlpha(30),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        state.careAlertType == 1 ? 'EKRANDA!' : 'Kalan: ${_fmtSec(state.careWaterRemSec)}',
+                        style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.cyanAccent),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: waterOpts.map((min) {
+                    final active = state.careWaterMin == min;
+                    return ChoiceChip(
+                      label: Text('$min dk', style: const TextStyle(fontSize: 11)),
+                      selected: active,
+                      selectedColor: Colors.cyanAccent.withAlpha(80),
+                      onSelected: (_) => service.setCareSettings(waterMin: min),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.cyanAccent,
+                    side: BorderSide(color: Colors.cyanAccent.withAlpha(110)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: const Icon(Icons.water_drop_outlined, size: 15),
+                  label: const Text('Su Damlası Uyarısını Test Et', style: TextStyle(fontSize: 11)),
+                  onPressed: () => service.triggerCareTest('water'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          // 2) ESNEME & HAREKET HATIRLATICISI
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0E1D17),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.greenAccent.withAlpha(80)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.accessibility_new, size: 17, color: Colors.greenAccent),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        'Esneme & Hareket Hatırlatıcısı',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.greenAccent),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.greenAccent.withAlpha(30),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        state.careAlertType == 2 ? 'EKRANDA!' : 'Kalan: ${_fmtSec(state.careStretchRemSec)}',
+                        style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.greenAccent),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: stretchOpts.map((min) {
+                    final active = state.careStretchMin == min;
+                    return ChoiceChip(
+                      label: Text('$min dk', style: const TextStyle(fontSize: 11)),
+                      selected: active,
+                      selectedColor: Colors.greenAccent.withAlpha(80),
+                      onSelected: (_) => service.setCareSettings(stretchMin: min),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.greenAccent,
+                    side: BorderSide(color: Colors.greenAccent.withAlpha(110)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: const Icon(Icons.directions_run, size: 15),
+                  label: const Text('Esneme Animasyonunu Test Et', style: TextStyle(fontSize: 11)),
+                  onPressed: () => service.triggerCareTest('stretch'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _GuardPushStatusBanner extends StatefulWidget {
+  final Color color;
+  const _GuardPushStatusBanner({required this.color});
+
+  @override
+  State<_GuardPushStatusBanner> createState() => _GuardPushStatusBannerState();
+}
+
+class _GuardPushStatusBannerState extends State<_GuardPushStatusBanner> {
+  PushStatus? _status;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final st = await PushBridge.instance.checkStatus();
+    if (mounted) setState(() => _status = st);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = _status;
+    final permOk = st?.granted ?? false;
+    final batOk = st?.batteryIgnored ?? false;
+    final svcOk = st?.serviceRunning ?? false;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.notifications_active, size: 16, color: widget.color),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'PIR hareket nöbeti + ultrasonik mesafe ölçümü. Uygulamadan çıksanız bile sistem push bildirimi düşer.',
+                  style: TextStyle(fontSize: 11, color: Colors.white70),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
-            children: options.map((min) {
-              final active = state.careIntervalMin == min;
-              return ChoiceChip(
-                label: Text('$min dk'),
-                selected: active,
-                selectedColor: color.withAlpha(80),
-                onSelected: (_) => service.setCareInterval(min),
-              );
-            }).toList(),
+            runSpacing: 6,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: (permOk && svcOk ? Colors.greenAccent : Colors.amberAccent).withAlpha(28),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  permOk ? (svcOk ? 'Push Servisi Aktif' : 'İzin Açık (Hazır)') : 'Bildirim İzni Kapalı',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    color: permOk && svcOk ? Colors.greenAccent : Colors.amberAccent,
+                  ),
+                ),
+              ),
+              if (!permOk)
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.amberAccent,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: const Icon(Icons.notifications_none, size: 14),
+                  label: const Text('Bildirim İzni Ver', style: TextStyle(fontSize: 11)),
+                  onPressed: () async {
+                    await PushBridge.instance.requestPermission();
+                    await PushBridge.instance.syncFromSession(guardActive: true);
+                    await _refresh();
+                  },
+                ),
+              if (!batOk && PushBridge.instance.isSupportedPlatform)
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF00E5FF),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: const Icon(Icons.battery_saver, size: 14),
+                  label: const Text('Arka Plan Pil İzni', style: TextStyle(fontSize: 11)),
+                  onPressed: () async {
+                    await PushBridge.instance.openBatteryOptimizationSettings();
+                    await Future.delayed(const Duration(milliseconds: 600));
+                    await _refresh();
+                  },
+                ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: widget.color,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: const Icon(Icons.send_to_mobile, size: 14),
+                label: const Text('Push Test Et', style: TextStyle(fontSize: 11)),
+                onPressed: () async {
+                  final ok = await PushBridge.instance.showTestNotification();
+                  await _refresh();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        ok
+                            ? 'Test bildirimi telefonun bildirim çubuğuna gönderildi!'
+                            : 'Önce bildirim izni vermeniz gerekiyor.',
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
           ),
         ],
       ),
